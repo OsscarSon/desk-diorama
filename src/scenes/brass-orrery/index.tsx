@@ -11,6 +11,7 @@ import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
   captureRendererFrame,
   createDioramaRenderer,
+  createSoftStudioEnv,
   createWoodTexture,
   disposeThreeScene,
   resizeDioramaRenderer,
@@ -18,6 +19,17 @@ import {
 import { DioramaSound } from '../../utils/sound';
 
 type OrrerySkin = 'classic-brass' | 'glass-wind';
+type BlastPhase = 'intact' | 'fuse' | 'blasted' | 'reassembling';
+
+interface OrreryBlastBody {
+  dir: THREE.Vector3;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  angVel: THREE.Vector3;
+  impulse: number;
+  phaseOffset: number;
+}
 
 interface PlanetSpec {
   id: string;
@@ -229,48 +241,6 @@ function createStudyBackdropTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
-}
-
-function createMuseumEnvTexture(renderer: THREE.WebGLRenderer): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, '#4f4232');
-  grad.addColorStop(0.35, '#2b2420');
-  grad.addColorStop(0.65, '#161314');
-  grad.addColorStop(1, '#0d0b0d');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 256);
-
-  const spots: Array<[number, number, number, number, string]> = [
-    [160, 48, 170, 52, 'rgba(255, 232, 186, 0.95)'],
-    [380, 74, 120, 40, 'rgba(202, 218, 250, 0.65)'],
-    [260, 145, 220, 28, 'rgba(235, 190, 120, 0.35)'],
-  ];
-  for (const [cx, cy, rw, rh, col] of spots) {
-    const r = ctx.createRadialGradient(cx, cy, 4, cx, cy, rw * 0.6);
-    r.addColorStop(0, col);
-    r.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1, rh / rw);
-    ctx.fillStyle = r;
-    ctx.beginPath();
-    ctx.arc(0, 0, rw * 0.6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  const eq = new THREE.CanvasTexture(canvas);
-  eq.mapping = THREE.EquirectangularReflectionMapping;
-  eq.colorSpace = THREE.SRGBColorSpace;
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromEquirectangular(eq);
-  eq.dispose();
-  pmrem.dispose();
-  return env.texture;
 }
 
 function createEngravedDegreeRingTexture(size = 1024): THREE.CanvasTexture {
@@ -493,6 +463,11 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
     const [selectedBody, setSelectedBody] = useState<CelestialCardInfo | null>(null);
     const [syncToast, setSyncToast] = useState<string | null>(null);
     const [syncToastVisible, setSyncToastVisible] = useState(false);
+    const [blastPhaseUi, setBlastPhaseUi] = useState<BlastPhase>('intact');
+
+    const initialYear =
+      typeof values.targetYear === 'number' ? Math.round(values.targetYear) : 2026;
+    const prevTargetYearRef = useRef<number>(initialYear);
 
     const stateRef = useRef({
       explodeTarget: typeof values.explode === 'number' ? values.explode : 0,
@@ -506,6 +481,9 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
 
     const resetFnRef = useRef<(() => void) | null>(null);
     const syncTodayFnRef = useRef<(() => void) | null>(null);
+    const glideDateFnRef = useRef<((date: Date, label: string) => void) | null>(null);
+    const detonateFnRef = useRef<(() => void) | null>(null);
+    const reassembleFnRef = useRef<(() => void) | null>(null);
     const captureFnRef = useRef<(() => string | null) | null>(null);
     const soundRef = useRef<DioramaSound | null>(null);
     const kickLoopRef = useRef<(() => void) | null>(null);
@@ -530,6 +508,18 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       stateRef.current.skin = values.skin === 'glass-wind' ? 'glass-wind' : 'classic-brass';
       stateRef.current.orbitSpeed = typeof values.orbitSpeed === 'number' ? values.orbitSpeed : 1.0;
     }, [values.explode, values.autoDrive, values.skin, values.orbitSpeed]);
+
+    useEffect(() => {
+      const nextYear =
+        typeof values.targetYear === 'number'
+          ? Math.max(1950, Math.min(2050, Math.round(values.targetYear)))
+          : 2026;
+      if (nextYear !== prevTargetYearRef.current) {
+        prevTargetYearRef.current = nextYear;
+        const targetDate = new Date(Date.UTC(nextYear, 6, 1, 12, 0, 0));
+        glideDateFnRef.current?.(targetDate, `星历时光机 · ${nextYear} 年`);
+      }
+    }, [values.targetYear]);
 
     useEffect(() => {
       stateRef.current.paused = paused;
@@ -559,6 +549,13 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       triggerAction: (key: string) => {
         if (key === 'syncToday') {
           syncTodayFnRef.current?.();
+        } else if (key === 'nextAlignment') {
+          glideDateFnRef.current?.(
+            new Date(Date.UTC(2040, 8, 8, 12, 0, 0)),
+            '行星大聚会 · 2040-09-08'
+          );
+        } else if (key === 'detonate') {
+          detonateFnRef.current?.();
         }
       },
     }));
@@ -581,7 +578,7 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       const scene = new THREE.Scene();
       const backdropTex = createStudyBackdropTexture();
       scene.background = backdropTex;
-      const envTex = createMuseumEnvTexture(renderer);
+      const envTex = createSoftStudioEnv(renderer, 'warm');
       scene.environment = envTex;
 
       const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
@@ -1116,6 +1113,286 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         });
       }
 
+      // === Stress-Relief "Plant Bomb & Blast Apart" FX ===
+      const fuseChargeGroup = new THREE.Group();
+      fuseChargeGroup.visible = false;
+      const fuseCapMat = new THREE.MeshStandardMaterial({
+        color: '#c99b42',
+        metalness: 0.9,
+        roughness: 0.25,
+      });
+      const fuseGlowMat = new THREE.MeshStandardMaterial({
+        color: '#ffdf8c',
+        emissive: '#ff6f1a',
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+        metalness: 0.1,
+      });
+      const fuseBody = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.34, 0.32, 20),
+        fuseCapMat
+      );
+      fuseBody.castShadow = true;
+      fuseChargeGroup.add(fuseBody);
+      const fuseCollar = new THREE.Mesh(
+        new THREE.TorusGeometry(0.31, 0.04, 10, 24),
+        brassMat
+      );
+      fuseCollar.rotation.x = Math.PI / 2;
+      fuseCollar.position.y = -0.1;
+      fuseChargeGroup.add(fuseCollar);
+      const fuseCore = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.18, 0.07, 16),
+        fuseGlowMat
+      );
+      fuseCore.position.y = 0.165;
+      fuseChargeGroup.add(fuseCore);
+      const fuseWickCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.18, 0),
+        new THREE.Vector3(0.06, 0.36, 0.04),
+        new THREE.Vector3(0.2, 0.5, -0.05),
+      ]);
+      const fuseWick = new THREE.Mesh(
+        new THREE.TubeGeometry(fuseWickCurve, 12, 0.025, 6, false),
+        darkBrassMat
+      );
+      fuseChargeGroup.add(fuseWick);
+      const fuseSparkMat = new THREE.MeshBasicMaterial({ color: '#fff3a8' });
+      const fuseSparkTip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.078, 10, 8),
+        fuseSparkMat
+      );
+      fuseSparkTip.position.set(0.2, 0.5, -0.05);
+      fuseChargeGroup.add(fuseSparkTip);
+      const fuseLight = new THREE.PointLight('#ff8f32', 0, 8, 1.5);
+      fuseLight.position.set(0, 0.45, 0);
+      fuseChargeGroup.add(fuseLight);
+      scene.add(fuseChargeGroup);
+
+      const shockMat = new THREE.MeshBasicMaterial({
+        color: '#ffd982',
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shockRing = new THREE.Mesh(new THREE.RingGeometry(0.75, 1.04, 64), shockMat);
+      shockRing.rotation.x = -Math.PI / 2;
+      shockRing.position.set(0, 1.75, 0);
+      shockRing.visible = false;
+      scene.add(shockRing);
+
+      const shockEchoMat = new THREE.MeshBasicMaterial({
+        color: '#fff1c2',
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shockEcho = new THREE.Mesh(
+        new THREE.TorusGeometry(0.95, 0.055, 10, 64),
+        shockEchoMat
+      );
+      shockEcho.rotation.x = Math.PI / 2;
+      shockEcho.position.set(0, 1.75, 0);
+      shockEcho.visible = false;
+      scene.add(shockEcho);
+
+      // 60 glowing spark particles
+      const SPARK_COUNT = 60;
+      const sparkPositions = new Float32Array(SPARK_COUNT * 3);
+      const sparkColors = new Float32Array(SPARK_COUNT * 3);
+      const sparkVels: THREE.Vector3[] = [];
+      const sparkCanvas = document.createElement('canvas');
+      sparkCanvas.width = 32;
+      sparkCanvas.height = 32;
+      const sctx = sparkCanvas.getContext('2d')!;
+      const sgrad = sctx.createRadialGradient(16, 16, 1, 16, 16, 15);
+      sgrad.addColorStop(0, 'rgba(255,255,240,1)');
+      sgrad.addColorStop(0.35, 'rgba(255,212,115,0.92)');
+      sgrad.addColorStop(1, 'rgba(255,140,35,0)');
+      sctx.fillStyle = sgrad;
+      sctx.fillRect(0, 0, 32, 32);
+      const sparkSpriteTex = new THREE.CanvasTexture(sparkCanvas);
+      sparkSpriteTex.colorSpace = THREE.SRGBColorSpace;
+      for (let i = 0; i < SPARK_COUNT; i++) {
+        sparkVels.push(new THREE.Vector3());
+        const mix = (i % 7) / 6;
+        sparkColors[i * 3] = 1.0;
+        sparkColors[i * 3 + 1] = 0.72 + mix * 0.25;
+        sparkColors[i * 3 + 2] = 0.25 + mix * 0.45;
+      }
+      const sparkGeo = new THREE.BufferGeometry();
+      const sparkPosAttr = new THREE.BufferAttribute(sparkPositions, 3);
+      sparkGeo.setAttribute('position', sparkPosAttr);
+      sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkColors, 3));
+      const sparkMat = new THREE.PointsMaterial({
+        size: 0.34,
+        map: sparkSpriteTex,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        sizeAttenuation: true,
+      });
+      const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
+      sparkPoints.visible = false;
+      sparkPoints.frustumCulled = false;
+      scene.add(sparkPoints);
+
+      const makeOrreryBlastBody = (
+        dx: number,
+        dy: number,
+        dz: number,
+        impulse: number,
+        phaseOffset: number
+      ): OrreryBlastBody => ({
+        dir: new THREE.Vector3(dx, dy, dz).normalize(),
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        angVel: new THREE.Vector3(),
+        impulse,
+        phaseOffset,
+      });
+
+      const blastBase = makeOrreryBlastBody(0.05, -1.0, -0.05, 5.2, 0.3);
+      const blastDegree = makeOrreryBlastBody(-0.18, -0.55, 0.22, 7.6, 1.1);
+      const blastSpindle = makeOrreryBlastBody(0.12, -0.2, 0.15, 6.2, 1.9);
+      const blastDrum = makeOrreryBlastBody(-0.35, 0.25, -0.32, 7.0, 2.7);
+      const blastSun = makeOrreryBlastBody(0.08, 1.0, 0.12, 8.2, 3.4);
+      const blastGears = gearMeshes.map((_, idx) => {
+        const a = (idx / Math.max(1, gearMeshes.length)) * Math.PI * 2 + 0.4;
+        return makeOrreryBlastBody(Math.cos(a) * 0.9, 0.35 + idx * 0.2, Math.sin(a) * 0.9, 7.4, 0.6 + idx * 0.9);
+      });
+      const blastPlanets = planets.map((p, idx) => {
+        const a = p.armAngle;
+        return makeOrreryBlastBody(
+          Math.cos(a) * 1.1,
+          0.35 + (idx % 3) * 0.38,
+          -Math.sin(a) * 1.1,
+          8.0 + idx * 0.45,
+          1.4 + idx * 0.85
+        );
+      });
+      const allBlastBodies: OrreryBlastBody[] = [
+        blastBase,
+        blastDegree,
+        blastSpindle,
+        blastDrum,
+        blastSun,
+        ...blastGears,
+        ...blastPlanets,
+      ];
+
+      let blastPhase: BlastPhase = 'intact';
+      let fuseTimer = 0;
+      let blastTime = 0;
+      let shockTimer = 0;
+      let sparkTimer = 0;
+      let shakeTimer = 0;
+      const lastShakeOffset = new THREE.Vector3();
+      const FUSE_DURATION = 0.45;
+      const SHOCK_DURATION = 0.82;
+      const SPARK_DURATION = 1.95;
+      const SHAKE_DURATION = 0.38;
+
+      const clearShakeFromCamera = () => {
+        if (lastShakeOffset.lengthSq() > 0) {
+          camera.position.sub(lastShakeOffset);
+          lastShakeOffset.set(0, 0, 0);
+        }
+      };
+
+      const setPhase = (next: BlastPhase) => {
+        blastPhase = next;
+        setBlastPhaseUi(next);
+      };
+
+      const triggerExplosionBurst = () => {
+        setPhase('blasted');
+        blastTime = 0;
+        shockTimer = SHOCK_DURATION;
+        sparkTimer = SPARK_DURATION;
+        shakeTimer = SHAKE_DURATION;
+        fuseChargeGroup.visible = false;
+        fuseLight.intensity = 0;
+        if (!stateRef.current.muted) {
+          sound.playExplosion();
+        }
+
+        const originY = 1.75 + currentExplode * 1.45;
+        shockRing.position.set(0, originY, 0);
+        shockRing.visible = true;
+        shockRing.scale.setScalar(0.2);
+        shockMat.opacity = 0.88;
+        shockEcho.position.set(0, originY, 0);
+        shockEcho.visible = true;
+        shockEcho.scale.setScalar(0.18);
+        shockEchoMat.opacity = 0.94;
+
+        sparkPoints.visible = true;
+        sparkMat.opacity = 1;
+        for (let i = 0; i < SPARK_COUNT; i++) {
+          const theta = (i / SPARK_COUNT) * Math.PI * 2 + Math.sin(i * 12.7) * 0.35;
+          const elev = 0.15 + ((i * 37) % 100) / 100 * 1.2 - 0.4;
+          const spd = 3.2 + ((i * 53) % 100) / 100 * 6.5;
+          sparkPositions[i * 3] = Math.cos(theta) * 0.2;
+          sparkPositions[i * 3 + 1] = originY;
+          sparkPositions[i * 3 + 2] = Math.sin(theta) * 0.2;
+          sparkVels[i].set(
+            Math.cos(theta) * spd,
+            elev * spd * 0.8 + 0.7,
+            Math.sin(theta) * spd
+          );
+        }
+        sparkPosAttr.needsUpdate = true;
+
+        // Refresh outward planet directions based on their current live orbital angle
+        planets.forEach((p, idx) => {
+          const a = p.armAngle;
+          blastPlanets[idx].dir
+            .set(Math.cos(a) * 1.15, 0.32 + (idx % 3) * 0.36, -Math.sin(a) * 1.15)
+            .normalize();
+        });
+
+        allBlastBodies.forEach((b, idx) => {
+          b.vel.copy(b.dir).multiplyScalar(b.impulse);
+          const sign = idx % 2 === 0 ? 1 : -1;
+          b.angVel.set(
+            sign * (0.9 + (idx % 3) * 0.38),
+            (idx % 2 === 0 ? -1 : 1) * (1.25 + (idx % 4) * 0.3),
+            sign * (0.75 + ((idx + 1) % 3) * 0.35)
+          );
+        });
+      };
+
+      const startReassemble = (instantIfPaused = false) => {
+        fuseChargeGroup.visible = false;
+        fuseLight.intensity = 0;
+        if (instantIfPaused && stateRef.current.paused) {
+          for (const b of allBlastBodies) {
+            b.pos.set(0, 0, 0);
+            b.vel.set(0, 0, 0);
+            b.rot.set(0, 0, 0);
+            b.angVel.set(0, 0, 0);
+          }
+          shockRing.visible = false;
+          shockEcho.visible = false;
+          sparkPoints.visible = false;
+          clearShakeFromCamera();
+          setPhase('intact');
+          return;
+        }
+        if (!stateRef.current.muted) {
+          sound.playMagneticSnap();
+        }
+        setPhase('reassembling');
+      };
+
       // === Interactive Crank Dragging State ===
       let crankAngle = 0;
       let crankVelocity = 0; // manual impulse velocity from dragging crank
@@ -1159,6 +1436,7 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       const onPointerDown = (ev: PointerEvent) => {
         pointerDownX = ev.clientX;
         pointerDownY = ev.clientY;
+        if (blastPhase !== 'intact') return;
         const rect = canvas.getBoundingClientRect();
         pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1269,17 +1547,33 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       };
 
       const applyExplode = (e: number) => {
-        baseGroup.position.y = -e * 1.15;
-        degreeGroup.position.y = -e * 0.38;
-        drumGroup.position.y = e * 0.12;
-        sunGroup.position.y = 1.75 + e * 1.45;
-        sunLight.position.y = sunGroup.position.y;
-        for (const g of gearMeshes) {
-          g.mesh.position.y = g.baseY + e * g.lift;
-        }
-        for (const p of planets) {
-          p.armGroup.position.y = p.spec.armBaseY + e * p.spec.explodeLift;
-        }
+        baseGroup.position.set(blastBase.pos.x, -e * 1.15 + blastBase.pos.y, blastBase.pos.z);
+        baseGroup.rotation.set(blastBase.rot.x, blastBase.rot.y, blastBase.rot.z);
+
+        degreeGroup.position.set(blastDegree.pos.x, -e * 0.38 + blastDegree.pos.y, blastDegree.pos.z);
+        degreeGroup.rotation.set(blastDegree.rot.x, blastDegree.rot.y, blastDegree.rot.z);
+
+        spindle.position.set(blastSpindle.pos.x, 1.9 + blastSpindle.pos.y, blastSpindle.pos.z);
+        spindle.rotation.set(blastSpindle.rot.x, blastSpindle.rot.y, blastSpindle.rot.z);
+
+        drumGroup.position.set(blastDrum.pos.x, e * 0.12 + blastDrum.pos.y, blastDrum.pos.z);
+        drumGroup.rotation.set(blastDrum.rot.x, blastDrum.rot.y, blastDrum.rot.z);
+
+        sunGroup.position.set(blastSun.pos.x, 1.75 + e * 1.45 + blastSun.pos.y, blastSun.pos.z);
+        sunGroup.rotation.set(blastSun.rot.x, blastSun.rot.y, blastSun.rot.z);
+        sunLight.position.copy(sunGroup.position);
+
+        gearMeshes.forEach((g, idx) => {
+          const b = blastGears[idx];
+          g.mesh.position.set(b.pos.x, g.baseY + e * g.lift + b.pos.y, b.pos.z);
+          g.mesh.rotation.set(b.rot.x, masterPhase * g.ratio * 2.4 + b.rot.y, b.rot.z);
+        });
+
+        planets.forEach((p, idx) => {
+          const b = blastPlanets[idx];
+          p.armGroup.position.set(b.pos.x, p.spec.armBaseY + e * p.spec.explodeLift + b.pos.y, b.pos.z);
+          p.armGroup.rotation.set(b.rot.x, p.armAngle + b.rot.y, b.rot.z);
+        });
       };
 
       let rafId = 0;
@@ -1288,6 +1582,7 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       let disposed = false;
 
       const stepFrame = (dt: number) => {
+        clearShakeFromCamera();
         const { explodeTarget, autoDrive, skin, orbitSpeed } = stateRef.current;
         elapsed += dt;
 
@@ -1297,7 +1592,6 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
 
         // Smooth explode interpolation
         currentExplode += (explodeTarget - currentExplode) * Math.min(1, dt * 7);
-        applyExplode(currentExplode);
 
         // Apply crank inertia & auto-drive
         if (!draggingCrank) {
@@ -1308,7 +1602,7 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
           } else {
             crankVelocity = 0;
           }
-          if (autoDrive) {
+          if (autoDrive && blastPhase === 'intact') {
             const drive = dt * 0.42 * orbitSpeed;
             masterPhase += drive;
             crankAngle += drive * 1.8;
@@ -1319,7 +1613,7 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         const tickIdx = Math.floor(crankAngle / 0.52);
         if (tickIdx !== lastTickIndex) {
           if (Math.abs(crankVelocity) > 0.15 || draggingCrank) {
-            if (!stateRef.current.muted) {
+            if (!stateRef.current.muted && blastPhase === 'intact') {
               sound.playBrassTick(tickIdx % 4 === 0);
             }
           }
@@ -1328,10 +1622,6 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
 
         crankPivot.rotation.x = crankAngle;
         bevelGear.rotation.x = crankAngle;
-
-        for (const g of gearMeshes) {
-          g.mesh.rotation.y = masterPhase * g.ratio * 2.4;
-        }
 
         coronaMat.uniforms.uTime.value = elapsed;
 
@@ -1345,7 +1635,6 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         for (const p of planets) {
           const desiredAngle = p.baseAngle + masterPhase * p.spec.speedRatio;
           p.armAngle += (desiredAngle - p.armAngle) * armLerp;
-          p.armGroup.rotation.y = p.armAngle;
           p.globeMesh.rotation.y += dt * (0.45 + p.spec.speedRatio * 0.15);
 
           if (p.moonPivot) {
@@ -1357,7 +1646,110 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
           }
         }
 
+        // === Fuse & Zero-G Blast State Machine ===
+        if (blastPhase === 'fuse') {
+          fuseTimer += dt;
+          const u = Math.min(1, fuseTimer / FUSE_DURATION);
+          const dropT = Math.min(1, fuseTimer / 0.13);
+          const easedDrop = 1 - Math.pow(1 - dropT, 3);
+          const restY = 2.48 + currentExplode * 1.45;
+          fuseChargeGroup.position.set(0, restY + 2.2 * (1 - easedDrop), 0);
+          fuseChargeGroup.scale.setScalar(1 + u * 0.2);
+          const pulse = 0.5 + 0.5 * Math.sin(u * Math.PI * 10);
+          fuseGlowMat.emissiveIntensity = 1.8 + pulse * 4.5 + u * 2.2;
+          fuseSparkTip.scale.setScalar(0.8 + pulse * 1.5);
+          fuseLight.intensity = 2.2 + pulse * 4.8;
+          if (fuseTimer >= FUSE_DURATION) {
+            triggerExplosionBurst();
+          }
+        } else if (blastPhase === 'blasted') {
+          blastTime += dt;
+          const drag = Math.pow(0.032, dt);
+          const angDrag = Math.pow(0.18, dt);
+          for (const b of allBlastBodies) {
+            b.pos.addScaledVector(b.vel, dt);
+            b.vel.multiplyScalar(drag);
+            const floatGain = Math.min(1, Math.max(0, (blastTime - 0.18) * 1.8));
+            b.pos.y += Math.sin(blastTime * 1.1 + b.phaseOffset) * 0.16 * dt * floatGain;
+            b.pos.x += Math.cos(blastTime * 0.75 + b.phaseOffset * 1.3) * 0.08 * dt * floatGain;
+
+            b.rot.x += b.angVel.x * dt;
+            b.rot.y += b.angVel.y * dt;
+            b.rot.z += b.angVel.z * dt;
+            b.angVel.multiplyScalar(angDrag);
+            b.rot.x += Math.sin(blastTime * 0.65 + b.phaseOffset) * 0.085 * dt * floatGain;
+            b.rot.z += Math.cos(blastTime * 0.5 + b.phaseOffset) * 0.075 * dt * floatGain;
+          }
+        } else if (blastPhase === 'reassembling') {
+          const pull = Math.min(1, dt * 8.5);
+          let maxDist = 0;
+          let maxRot = 0;
+          for (const b of allBlastBodies) {
+            b.pos.multiplyScalar(1 - pull);
+            b.vel.set(0, 0, 0);
+            b.rot.x *= 1 - pull;
+            b.rot.y *= 1 - pull;
+            b.rot.z *= 1 - pull;
+            b.angVel.set(0, 0, 0);
+            maxDist = Math.max(maxDist, b.pos.length());
+            maxRot = Math.max(maxRot, Math.abs(b.rot.x), Math.abs(b.rot.y), Math.abs(b.rot.z));
+          }
+          if (maxDist < 0.01 && maxRot < 0.01) {
+            for (const b of allBlastBodies) {
+              b.pos.set(0, 0, 0);
+              b.rot.set(0, 0, 0);
+            }
+            setPhase('intact');
+          }
+        }
+
+        if (shockTimer > 0) {
+          shockTimer = Math.max(0, shockTimer - dt);
+          const p = 1 - shockTimer / SHOCK_DURATION;
+          const eased = 1 - Math.pow(1 - p, 3);
+          shockRing.scale.setScalar(0.35 + eased * 8.4);
+          shockMat.opacity = (1 - p) * (1 - p) * 0.88;
+          shockEcho.scale.setScalar(0.28 + eased * 6.4);
+          shockEchoMat.opacity = (1 - p) * 0.78;
+          if (shockTimer === 0) {
+            shockRing.visible = false;
+            shockEcho.visible = false;
+          }
+        }
+
+        if (sparkTimer > 0) {
+          sparkTimer = Math.max(0, sparkTimer - dt);
+          const p = 1 - sparkTimer / SPARK_DURATION;
+          const sparkDrag = Math.pow(0.16, dt);
+          for (let i = 0; i < SPARK_COUNT; i++) {
+            sparkPositions[i * 3] += sparkVels[i].x * dt;
+            sparkPositions[i * 3 + 1] += sparkVels[i].y * dt;
+            sparkPositions[i * 3 + 2] += sparkVels[i].z * dt;
+            sparkVels[i].multiplyScalar(sparkDrag);
+            sparkVels[i].y -= 0.4 * dt;
+          }
+          sparkPosAttr.needsUpdate = true;
+          sparkMat.opacity = Math.max(0, 1 - p * p);
+          if (sparkTimer === 0) {
+            sparkPoints.visible = false;
+          }
+        }
+
+        applyExplode(currentExplode);
         controls.update();
+
+        // Crisp brief camera micro-shake right after detonation
+        if (shakeTimer > 0) {
+          shakeTimer = Math.max(0, shakeTimer - dt);
+          const mag = Math.pow(shakeTimer / SHAKE_DURATION, 1.8) * 0.34;
+          lastShakeOffset.set(
+            Math.sin(shakeTimer * 76) * mag,
+            Math.cos(shakeTimer * 61) * mag * 0.8,
+            Math.sin(shakeTimer * 49) * mag * 0.6
+          );
+          camera.position.add(lastShakeOffset);
+        }
+
         renderer.render(scene, camera);
       };
 
@@ -1382,27 +1774,25 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         kickLoop();
       }
 
-      resetFnRef.current = () => {
-        camera.position.copy(DEFAULT_CAM_POS);
-        controls.target.copy(DEFAULT_CAM_TARGET);
-        controls.update();
-        crankVelocity = 0;
-        for (const p of planets) {
-          p.baseAngle = p.spec.initialAngle - masterPhase * p.spec.speedRatio;
-          p.armAngle = p.spec.initialAngle;
+      const showToast = (label: string) => {
+        setSyncToast(label);
+        setSyncToastVisible(true);
+        if (toastFadeTimerRef.current !== null) {
+          window.clearTimeout(toastFadeTimerRef.current);
         }
-        glideFactor = 10.0;
-        stepFrame(0.016);
+        toastFadeTimerRef.current = window.setTimeout(() => {
+          setSyncToastVisible(false);
+          toastFadeTimerRef.current = null;
+        }, 4000);
       };
 
-      syncTodayFnRef.current = () => {
-        const now = new Date();
-        const d = getJulianDaysSinceJ2000(now);
+      const glideToDate = (date: Date, label: string) => {
+        const d = getJulianDaysSinceJ2000(date);
         const twoPi = Math.PI * 2;
         for (const p of planets) {
           const lonDeg = p.spec.j2000L0 + p.spec.meanMotionDegPerDay * d;
           const targetLon = normalizeRadians((lonDeg * Math.PI) / 180);
-          // Shortest angular arc from current arm position to today's true longitude
+          // Shortest angular arc from current arm position to target ephemeris longitude
           const currentMod = normalizeRadians(p.armAngle);
           let delta = targetLon - currentMod;
           if (delta > Math.PI) delta -= twoPi;
@@ -1414,23 +1804,66 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
             p.armGroup.rotation.y = targetAngle;
           }
         }
-        glideFactor = 3.2; // graceful spring-like glide to today's ephemeris
+        glideFactor = 3.2; // graceful spring-like glide to target ephemeris
         if (!stateRef.current.muted) {
           sound.playGlassChime();
         }
-        const label = `已同步今日真实星历 · ${formatDateYMD(now)}`;
-        setSyncToast(label);
-        setSyncToastVisible(true);
-        if (toastFadeTimerRef.current !== null) {
-          window.clearTimeout(toastFadeTimerRef.current);
-        }
-        toastFadeTimerRef.current = window.setTimeout(() => {
-          setSyncToastVisible(false);
-          toastFadeTimerRef.current = null;
-        }, 4000);
+        showToast(label);
         if (stateRef.current.paused) {
+          applyExplode(currentExplode);
           renderer.render(scene, camera);
         }
+      };
+
+      glideDateFnRef.current = glideToDate;
+
+      detonateFnRef.current = () => {
+        if (blastPhase === 'blasted') {
+          startReassemble(true);
+          if (stateRef.current.paused) stepFrame(0.016);
+          return;
+        }
+        if (blastPhase !== 'intact') return;
+        fuseTimer = 0;
+        fuseChargeGroup.visible = true;
+        fuseChargeGroup.position.set(0, 4.6, 0);
+        setPhase('fuse');
+        if (!stateRef.current.muted) {
+          sound.playBrassTick(true);
+        }
+        if (stateRef.current.paused) {
+          triggerExplosionBurst();
+          stepFrame(0.016);
+        }
+      };
+
+      reassembleFnRef.current = () => {
+        if (blastPhase === 'blasted' || blastPhase === 'fuse') {
+          startReassemble(true);
+          if (stateRef.current.paused) stepFrame(0.016);
+        }
+      };
+
+      resetFnRef.current = () => {
+        clearShakeFromCamera();
+        camera.position.copy(DEFAULT_CAM_POS);
+        controls.target.copy(DEFAULT_CAM_TARGET);
+        controls.update();
+        crankVelocity = 0;
+        for (const p of planets) {
+          p.baseAngle = p.spec.initialAngle - masterPhase * p.spec.speedRatio;
+          p.armAngle = p.spec.initialAngle;
+        }
+        glideFactor = 10.0;
+        if (blastPhase === 'blasted' || blastPhase === 'fuse') {
+          startReassemble(true);
+        }
+        stepFrame(0.016);
+      };
+
+      syncTodayFnRef.current = () => {
+        const now = new Date();
+        glideToDate(now, `已同步今日真实星历 · ${formatDateYMD(now)}`);
       };
 
       captureFnRef.current = () => captureRendererFrame(renderer, scene, camera);
@@ -1458,6 +1891,13 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
           p.classicMat.dispose();
           p.glassMat.dispose();
         }
+        fuseCapMat.dispose();
+        fuseGlowMat.dispose();
+        fuseSparkMat.dispose();
+        shockMat.dispose();
+        shockEchoMat.dispose();
+        sparkSpriteTex.dispose();
+        sparkMat.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);
@@ -1510,6 +1950,22 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
                 {selectedBody.note}
               </p>
             </div>
+          )}
+
+          {blastPhaseUi === 'fuse' && (
+            <div className="rounded-full border border-amber-400/40 bg-amber-950/75 px-3.5 py-1.5 text-[11px] font-medium tracking-wide text-amber-200 backdrop-blur-md">
+              引信点燃 · 即将拆解
+            </div>
+          )}
+
+          {blastPhaseUi === 'blasted' && (
+            <button
+              type="button"
+              onClick={() => reassembleFnRef.current?.()}
+              className="pointer-events-auto rounded-full border border-amber-300/45 bg-amber-500/20 px-4 py-1.5 text-xs font-medium tracking-wide text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-200/70 hover:bg-amber-400/30 active:scale-95"
+            >
+              磁力吸合复原
+            </button>
           )}
 
           <div className="rounded-full border border-amber-200/20 bg-neutral-950/60 px-3.5 py-1.5 text-[11px] tracking-wide text-amber-100/80 backdrop-blur-md">

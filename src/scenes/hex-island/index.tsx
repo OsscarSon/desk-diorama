@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
@@ -10,6 +10,12 @@ import {
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import {
+  createMiniOrangeCat,
+  getCatHostScene,
+  sendCatHome,
+  subscribeCatHost,
+} from '../../utils/wanderingCat';
 
 type TileType = 'forest' | 'stream' | 'cottage' | 'terrace';
 type TileSelection = 'auto' | TileType;
@@ -46,6 +52,33 @@ function isValidTileType(value: unknown): value is TileType {
     value === 'cottage' ||
     value === 'terrace'
   );
+}
+
+function encodeBase64Url(str: string): string {
+  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeBase64Url(encoded: string): string {
+  let b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4 !== 0) b64 += '=';
+  return atob(b64);
+}
+
+function normalizeAngle2Pi(angle: number): number {
+  const tau = Math.PI * 2;
+  return ((angle % tau) + tau) % tau;
+}
+
+function angleCrossedForward(prev: number, curr: number, target: number): boolean {
+  if (curr >= prev) {
+    return target > prev && target <= curr;
+  }
+  // Wrapped across 2π -> 0
+  return target > prev || target <= curr;
+}
+
+function hexRingIndex(q: number, r: number): number {
+  return Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
 }
 
 function loadSavedIsland(): SavedHexIsland | null {
@@ -1089,12 +1122,37 @@ const WATER_FRAG = /* glsl */ `
   }
 `;
 
+const SWEEP_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SWEEP_FRAG = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+  void main() {
+    // vUv.x = radial (0 center -> 1 tip), vUv.y = angular (0 trailing -> 1 leading edge)
+    float radial = smoothstep(0.02, 0.14, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
+    float leadEdge = smoothstep(0.92, 1.0, vUv.y);
+    float trail = pow(clamp(vUv.y, 0.0, 1.0), 3.2) * 0.42;
+    float alpha = (trail + leadEdge * 0.72) * radial * uOpacity;
+    gl_FragColor = vec4(uColor * (1.0 + leadEdge * 0.4), alpha);
+  }
+`;
+
 interface SlotData {
   q: number;
   r: number;
   key: string;
   x: number;
   z: number;
+  ring: number;
+  angle: number;
+  lastNoteTime: number;
   type: TileType | null;
   seed: number;
   slotGroup: THREE.Group;
@@ -1115,17 +1173,21 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
   function HexIslandScene({ values, paused, muted, onCanvasThemeChange }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const [catToast, setCatToast] = useState<string | null>(null);
+    const catToastTimerRef = useRef<number | null>(null);
 
     const stateRef = useRef<{
       paused: boolean;
       muted: boolean;
       tileType: TileSelection;
       theme: ThemeId;
+      musicBox: boolean;
     }>({
       paused,
       muted,
       tileType: parseTileType(values.tileType),
       theme: parseTheme(values.theme),
+      musicBox: Boolean(values.musicBox),
     });
 
     const apiRef = useRef<{
@@ -1134,6 +1196,8 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       setMuted: (m: boolean) => void;
       captureFrame: () => string | null;
       triggerAction: (key: string) => void;
+      exportState: () => string | null;
+      importState: (encoded: string) => void;
       syncParams: () => void;
     } | null>(null);
 
@@ -1144,8 +1208,9 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
     useEffect(() => {
       stateRef.current.tileType = parseTileType(values.tileType);
       stateRef.current.theme = parseTheme(values.theme);
+      stateRef.current.musicBox = Boolean(values.musicBox);
       apiRef.current?.syncParams();
-    }, [values.tileType, values.theme]);
+    }, [values.tileType, values.theme, values.musicBox]);
 
     useEffect(() => {
       stateRef.current.paused = paused;
@@ -1163,6 +1228,8 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       setMuted: (m: boolean) => apiRef.current?.setMuted(m),
       captureFrame: () => apiRef.current?.captureFrame() ?? null,
       triggerAction: (key: string) => apiRef.current?.triggerAction(key),
+      exportState: () => apiRef.current?.exportState() ?? null,
+      importState: (encoded: string) => apiRef.current?.importState(encoded),
     }));
 
     useEffect(() => {
@@ -1293,12 +1360,16 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
 
           islandGroup.add(slotGroup);
 
+          const isCenter = q === 0 && r === 0;
           slots.set(key, {
             q,
             r,
             key,
             x,
             z,
+            ring: hexRingIndex(q, r),
+            angle: isCenter ? 0 : normalizeAngle2Pi(Math.atan2(z, x)),
+            lastNoteTime: -10,
             type: null,
             seed: seedCounter++ * 13.7 + q * 3.1 + r * 5.7,
             slotGroup,
@@ -1410,6 +1481,189 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       cursorMesh.rotation.z = Math.PI / 6;
       cursorMesh.visible = false;
       islandGroup.add(cursorMesh);
+
+      // === Music Box Golden Radial Light Sweep Needle ===
+      const SWEEP_RADIUS = 6.25;
+      const SWEEP_Y = TILE_TOP_Y + 0.62;
+      const SWEEP_SPEED = (Math.PI * 2) / 9.0; // ~9s per full revolution
+      const sweepGroup = new THREE.Group();
+      sweepGroup.position.y = SWEEP_Y;
+      sweepGroup.visible = stateRef.current.musicBox;
+      islandGroup.add(sweepGroup);
+
+      // Trailing translucent golden fan wedge along +X (angle 0 -> trailing behind)
+      const wedgeSegs = 22;
+      const wedgeArc = 0.56;
+      const wedgePos: number[] = [];
+      const wedgeUv: number[] = [];
+      const wedgeIdx: number[] = [];
+      for (let i = 0; i <= wedgeSegs; i++) {
+        const v = i / wedgeSegs; // 0 trailing edge -> 1 leading edge
+        const a = -(1 - v) * wedgeArc;
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        wedgePos.push(0.22 * cosA, 0, 0.22 * sinA);
+        wedgeUv.push(0, v);
+        wedgePos.push(SWEEP_RADIUS * cosA, 0, SWEEP_RADIUS * sinA);
+        wedgeUv.push(1, v);
+        if (i < wedgeSegs) {
+          const base = i * 2;
+          wedgeIdx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        }
+      }
+      const wedgeGeom = new THREE.BufferGeometry();
+      wedgeGeom.setAttribute('position', new THREE.Float32BufferAttribute(wedgePos, 3));
+      wedgeGeom.setAttribute('uv', new THREE.Float32BufferAttribute(wedgeUv, 2));
+      wedgeGeom.setIndex(wedgeIdx);
+      const sweepUniforms = {
+        uColor: { value: new THREE.Color('#ffd87a') },
+        uOpacity: { value: 0 },
+      };
+      const wedgeMat = new THREE.ShaderMaterial({
+        vertexShader: SWEEP_VERT,
+        fragmentShader: SWEEP_FRAG,
+        uniforms: sweepUniforms,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      const wedgeMesh = new THREE.Mesh(wedgeGeom, wedgeMat);
+      sweepGroup.add(wedgeMesh);
+
+      // Crisp leading golden ray arm
+      const needleMat = new THREE.MeshBasicMaterial({
+        color: '#ffe8a8',
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const needleArm = new THREE.Mesh(
+        new THREE.BoxGeometry(SWEEP_RADIUS - 0.15, 0.024, 0.042),
+        needleMat
+      );
+      needleArm.position.set(SWEEP_RADIUS * 0.5 + 0.08, 0.015, 0);
+      sweepGroup.add(needleArm);
+
+      const needlePivot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.11, 10, 8),
+        needleMat
+      );
+      needlePivot.position.set(0, 0.02, 0);
+      sweepGroup.add(needlePivot);
+
+      const needleTip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.085, 8, 6),
+        needleMat
+      );
+      needleTip.position.set(SWEEP_RADIUS, 0.015, 0);
+      sweepGroup.add(needleTip);
+
+      // Outer faint brass-gold compass halo ring when music box is active
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: '#f5cb6e',
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const haloRing = new THREE.Mesh(
+        new THREE.RingGeometry(SWEEP_RADIUS - 0.05, SWEEP_RADIUS + 0.03, 72),
+        haloMat
+      );
+      haloRing.rotation.x = -Math.PI / 2;
+      haloRing.position.y = SWEEP_Y - 0.02;
+      haloRing.visible = false;
+      islandGroup.add(haloRing);
+
+      // Small pool of expanding golden glow pulses triggered when sweep crosses a tile
+      interface TilePulse {
+        mesh: THREE.Mesh;
+        mat: THREE.MeshBasicMaterial;
+        age: number;
+        active: boolean;
+      }
+      const pulseGeom = new THREE.RingGeometry(HEX_RADIUS * 0.62, HEX_RADIUS * 0.92, 6);
+      const pulsePool: TilePulse[] = [];
+      for (let i = 0; i < 14; i++) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#ffe08a',
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const mesh = new THREE.Mesh(pulseGeom, mat);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.rotation.z = Math.PI / 6;
+        mesh.visible = false;
+        islandGroup.add(mesh);
+        pulsePool.push({ mesh, mat, age: 0, active: false });
+      }
+      let nextPulseIdx = 0;
+      const spawnTilePulse = (slot: SlotData) => {
+        const p = pulsePool[nextPulseIdx % pulsePool.length];
+        nextPulseIdx++;
+        p.active = true;
+        p.age = 0;
+        p.mesh.visible = true;
+        p.mesh.position.set(slot.x, TILE_TOP_Y + 0.09, slot.z);
+        p.mesh.scale.setScalar(0.85);
+        p.mat.opacity = 0.85;
+      };
+
+      // === Wandering Orange Cat perched cleanly on the center tile ===
+      const miniCat = createMiniOrangeCat(0.82);
+      miniCat.group.rotation.y = 0.28;
+      miniCat.group.visible = getCatHostScene() === 'hex-island';
+      islandGroup.add(miniCat.group);
+
+      let catLeaving = false;
+      let catLeaveTimer: number | null = null;
+      const unsubscribeCat = subscribeCatHost((host) => {
+        const shouldShow = host === 'hex-island';
+        miniCat.group.visible = shouldShow;
+        if (!shouldShow) {
+          catLeaving = false;
+        }
+        if (stateRef.current.paused) renderFrame();
+      });
+
+      const updateCatPerch = () => {
+        const centerSlot = slots.get('0,0');
+        if (!centerSlot) return;
+        let adjCottages = 0;
+        if (centerSlot.type === 'cottage') {
+          for (const [dq, dr] of AXIAL_DIRS) {
+            const nb = slots.get(axialKey(dq, dr));
+            if (nb?.type === 'cottage') adjCottages++;
+          }
+        }
+        let cx = -0.1;
+        let cy = 0.08;
+        let cz = 0.34;
+        if (centerSlot.type === 'cottage') {
+          cx = adjCottages >= 2 ? -0.19 : -0.12;
+          cy = TILE_TOP_Y + 0.036;
+          cz = adjCottages >= 2 ? 0.35 : 0.38;
+        } else if (centerSlot.type === 'terrace') {
+          cx = 0.08;
+          cy = TILE_TOP_Y + 0.17;
+          cz = 0.28;
+        } else if (centerSlot.type === 'stream') {
+          cx = 0.0;
+          cy = TILE_TOP_Y + 0.06;
+          cz = 0.0;
+        } else if (centerSlot.type === 'forest') {
+          cx = 0.0;
+          cy = TILE_TOP_Y + 0.015;
+          cz = 0.42;
+        }
+        miniCat.group.position.set(cx, cy + centerSlot.animY, cz);
+      };
 
       // === Tile Rebuild & Neighbor Auto-Tiling ===
       const rebuildTile = (slot: SlotData, withSpring = false, delay = 0) => {
@@ -1632,7 +1886,23 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         return key ? slots.get(key) ?? null : null;
       };
 
+      const pickCat = (clientX: number, clientY: number): boolean => {
+        if (!miniCat.group.visible) return false;
+        const rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        const hits = raycaster.intersectObject(miniCat.group, true);
+        return hits.length > 0;
+      };
+
       const onPointerMove = (e: PointerEvent) => {
+        if (pickCat(e.clientX, e.clientY)) {
+          hoveredSlot = null;
+          cursorMesh.visible = false;
+          canvas.style.cursor = 'pointer';
+          return;
+        }
         const slot = pickSlot(e.clientX, e.clientY);
         hoveredSlot = slot;
         if (slot) {
@@ -1660,6 +1930,28 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         const moveDist = Math.hypot(e.clientX - downX, e.clientY - downY);
         downButton = -1;
         if (moveDist > 6) return; // user was orbiting camera
+
+        if (e.button === 0 && !catLeaving && pickCat(e.clientX, e.clientY)) {
+          catLeaving = true;
+          sound.playCatMeow();
+          miniCat.triggerHappy();
+          setCatToast('小橘猫伸了个懒腰，溜回南洋茶室了');
+          if (catToastTimerRef.current !== null) {
+            window.clearTimeout(catToastTimerRef.current);
+          }
+          catToastTimerRef.current = window.setTimeout(() => {
+            setCatToast(null);
+            catToastTimerRef.current = null;
+          }, 2800);
+          if (catLeaveTimer !== null) {
+            window.clearTimeout(catLeaveTimer);
+          }
+          catLeaveTimer = window.setTimeout(() => {
+            catLeaveTimer = null;
+            sendCatHome();
+          }, 450);
+          return;
+        }
 
         const slot = pickSlot(e.clientX, e.clientY);
         if (!slot) return;
@@ -1714,6 +2006,8 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       let lastTime = performance.now();
       let elapsed = 0;
       let prevTheme: ThemeId = stateRef.current.theme;
+      let sweepAngle = 0;
+      let sweepOpacity = stateRef.current.musicBox ? 1 : 0;
 
       const renderFrame = () => {
         renderer.render(scene, camera);
@@ -1733,6 +2027,65 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         // Gentle island levitation
         islandGroup.position.y = Math.sin(elapsed * 0.72) * 0.085;
         islandGroup.rotation.z = Math.sin(elapsed * 0.42) * 0.008;
+
+        // Music Box golden sweep needle
+        const targetSweep = stateRef.current.musicBox ? 1 : 0;
+        sweepOpacity += (targetSweep - sweepOpacity) * Math.min(1, dt * 6.5);
+        const showSweep = sweepOpacity > 0.01;
+        sweepGroup.visible = showSweep;
+        haloRing.visible = showSweep;
+        if (showSweep) {
+          sweepUniforms.uOpacity.value = sweepOpacity * 0.62;
+          needleMat.opacity = sweepOpacity * 0.78;
+          haloMat.opacity = sweepOpacity * 0.16;
+
+          const prevAngle = sweepAngle;
+          sweepAngle = normalizeAngle2Pi(sweepAngle + SWEEP_SPEED * dt);
+          // Match world XZ angle atan2(z, x) for local +X needle rotated around Y
+          sweepGroup.rotation.y = -sweepAngle;
+
+          if (stateRef.current.musicBox) {
+            let notesPlayedThisTick = 0;
+            for (const slot of slots.values()) {
+              if (!slot.type) continue;
+              if (
+                angleCrossedForward(prevAngle, sweepAngle, slot.angle) &&
+                elapsed - slot.lastNoteTime > 1.8
+              ) {
+                slot.lastNoteTime = elapsed;
+                // Gentle joyful tile bounce + golden ring pulse
+                slot.animVelY = Math.max(slot.animVelY, 1.85);
+                slot.animVelScale = Math.max(slot.animVelScale, 1.2);
+                spawnTilePulse(slot);
+                if (notesPlayedThisTick < 3) {
+                  sound.playMusicBoxNote(slot.type, slot.ring);
+                  notesPlayedThisTick++;
+                }
+              }
+            }
+          }
+        }
+
+        // Expanding golden glow ring pulses
+        for (const p of pulsePool) {
+          if (!p.active) continue;
+          p.age += dt;
+          const t = p.age / 0.85;
+          if (t >= 1) {
+            p.active = false;
+            p.mesh.visible = false;
+          } else {
+            p.mesh.scale.setScalar(0.88 + t * 0.48);
+            p.mesh.position.y = TILE_TOP_Y + 0.09 + t * 0.34;
+            p.mat.opacity = (1 - t) * (1 - t) * 0.72;
+          }
+        }
+
+        // Wandering orange cat perch & idle/happy animation
+        updateCatPerch();
+        if (miniCat.group.visible) {
+          miniCat.update(dt, elapsed);
+        }
 
         // Spring-damped tile drop animations + cottage smoke puffs
         for (const slot of slots.values()) {
@@ -1822,6 +2175,55 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         }
       };
 
+      const exportState = (): string | null => {
+        try {
+          const tiles: Record<string, TileType> = {};
+          for (const [key, slot] of slots.entries()) {
+            if (slot.type) tiles[key] = slot.type;
+          }
+          return encodeBase64Url(
+            JSON.stringify({ theme: stateRef.current.theme, tiles })
+          );
+        } catch {
+          return null;
+        }
+      };
+
+      const importState = (encoded: string): void => {
+        try {
+          const raw = decodeBase64Url(encoded);
+          const parsed: unknown = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          const obj = parsed as Record<string, unknown>;
+          if (
+            obj.theme === 'autumn' ||
+            obj.theme === 'coastal' ||
+            obj.theme === 'tropical'
+          ) {
+            stateRef.current.theme = obj.theme;
+            prevTheme = obj.theme;
+          }
+          if (obj.tiles && typeof obj.tiles === 'object' && !Array.isArray(obj.tiles)) {
+            for (const slot of slots.values()) {
+              slot.type = null;
+            }
+            const tilesRecord = obj.tiles as Record<string, unknown>;
+            for (const [k, v] of Object.entries(tilesRecord)) {
+              const slot = slots.get(k);
+              if (slot && isValidTileType(v)) {
+                slot.type = v;
+              }
+            }
+          }
+          applyTheme();
+          updateCatPerch();
+          saveState();
+          renderFrame();
+        } catch {
+          // Ignore malformed share payloads safely
+        }
+      };
+
       const syncParams = () => {
         if (stateRef.current.theme !== prevTheme) {
           prevTheme = stateRef.current.theme;
@@ -1830,11 +2232,19 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           sound.playSwitchClick();
           if (stateRef.current.paused) renderFrame();
         }
+        if (stateRef.current.musicBox) {
+          sweepGroup.visible = true;
+          haloRing.visible = true;
+          startLoop();
+        } else if (stateRef.current.paused) {
+          renderFrame();
+        }
       };
 
       const triggerReset = () => {
         autoIndex = 0;
         seedStarterVillage();
+        updateCatPerch();
         saveState();
         camera.position.set(0.2, 10.6, 13.8);
         controls.target.set(0, 0.1, 0);
@@ -1860,6 +2270,8 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             startLoop();
           }
         },
+        exportState,
+        importState,
         syncParams,
       };
 
@@ -1874,11 +2286,21 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       const observer = new ResizeObserver(resize);
       observer.observe(container);
 
+      updateCatPerch();
       renderFrame();
       if (!stateRef.current.paused) startLoop();
 
       return () => {
         stopLoop();
+        unsubscribeCat();
+        if (catLeaveTimer !== null) {
+          window.clearTimeout(catLeaveTimer);
+          catLeaveTimer = null;
+        }
+        if (catToastTimerRef.current !== null) {
+          window.clearTimeout(catToastTimerRef.current);
+          catToastTimerRef.current = null;
+        }
         observer.disconnect();
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerdown', onPointerDown);
@@ -1899,6 +2321,11 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         style={{ touchAction: 'none' }}
       >
         <canvas ref={canvasRef} className="block h-full w-full" />
+        {catToast && (
+          <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/25 bg-stone-950/75 px-4 py-1.5 text-xs tracking-wide text-amber-100/95 shadow-lg backdrop-blur-md">
+            {catToast}
+          </div>
+        )}
       </div>
     );
   }

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createNoise2D } from 'simplex-noise';
@@ -9,9 +9,16 @@ import {
   createGradientBackdropTexture,
   createGrainTexture,
   disposeThreeScene,
+  getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import {
+  createMiniOrangeCat,
+  getCatHostScene,
+  sendCatHome,
+  subscribeCatHost,
+} from '../../utils/wanderingCat';
 
 type MeadowMode = 'draw-wall' | 'plant' | 'orbit';
 type MeadowLighting = 'morning' | 'golden' | 'night';
@@ -112,14 +119,20 @@ function createSoftGlowTexture(innerRgba: string, outerRgba: string): THREE.Canv
   return tex;
 }
 
-function parseSettings(values: SceneProps['values']): MeadowSettings {
+function parseSettings(values: SceneProps['values'], globalRealTime?: boolean): MeadowSettings {
   const modeRaw = values.mode;
   const mode: MeadowMode =
     modeRaw === 'draw-wall' || modeRaw === 'plant' || modeRaw === 'orbit' ? modeRaw : 'orbit';
 
-  const lightRaw = values.lighting;
-  const lighting: MeadowLighting =
-    lightRaw === 'morning' || lightRaw === 'golden' || lightRaw === 'night' ? lightRaw : 'golden';
+  let lighting: MeadowLighting;
+  if (globalRealTime) {
+    const slot = getRealTimeLightingSlot();
+    lighting = slot === 'morning' ? 'morning' : slot === 'night' ? 'night' : 'golden';
+  } else {
+    const lightRaw = values.lighting;
+    lighting =
+      lightRaw === 'morning' || lightRaw === 'golden' || lightRaw === 'night' ? lightRaw : 'golden';
+  }
 
   const wallHeightRaw = typeof values.wallHeight === 'number' ? values.wallHeight : 1.2;
   const wallHeight = Math.max(0.6, Math.min(2.0, wallHeightRaw));
@@ -128,14 +141,39 @@ function parseSettings(values: SceneProps['values']): MeadowSettings {
 }
 
 const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
-  ({ values, paused, muted, onCanvasThemeChange }, ref) => {
+  ({ values, paused, muted, globalRealTime, onCanvasThemeChange }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-    const settingsRef = useRef<MeadowSettings>(parseSettings(values));
+    const settingsRef = useRef<MeadowSettings>(parseSettings(values, globalRealTime));
     const pausedRef = useRef<boolean>(paused);
     const mutedRef = useRef<boolean>(muted);
     const soundRef = useRef<DioramaSound | null>(null);
+    const [catToast, setCatToast] = useState<string | null>(null);
+    const toastTimerRef = useRef<number | null>(null);
+    const mountedRef = useRef<boolean>(true);
+
+    const showCatToast = (msg: string) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (mountedRef.current) setCatToast(msg);
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        if (mountedRef.current) setCatToast(null);
+      }, 3200);
+    };
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+      };
+    }, []);
 
     const sceneApiRef = useRef<{
       reset: () => void;
@@ -151,9 +189,9 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
     }, [onCanvasThemeChange]);
 
     useEffect(() => {
-      settingsRef.current = parseSettings(values);
+      settingsRef.current = parseSettings(values, globalRealTime);
       sceneApiRef.current?.applyModeAndLighting();
-    }, [values]);
+    }, [values, globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -754,6 +792,15 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
       addWingBlocks(-1.42, -0.46, -0.94, 0.26, [0.92, 0.66, 0.42]);
       addWingBlocks(0.72, -1.08, 0.94, -0.26, [0.82, 0.52, 0.32]);
 
+      // Visiting wandering orange tabby cat gently perched near the starter mossy stone arch
+      const wanderingCat = createMiniOrangeCat(0.95);
+      const catX = 0.36;
+      const catZ = -0.25;
+      wanderingCat.group.position.set(catX, getTerrainHeight(catX, catZ) - 0.01, catZ);
+      wanderingCat.group.rotation.y = -0.28;
+      wanderingCat.group.visible = getCatHostScene() === 'meadow-ruins';
+      scene.add(wanderingCat.group);
+
       // Handcrafted starter trees framing the arch without obscuring front view
       const starterTrees: Array<[number, number, 'pine' | 'birch', number]> = [
         [-2.75, -1.55, 'pine', 1.12],
@@ -1147,10 +1194,20 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
         return pt;
       };
 
+      const hitWanderingCat = (e: PointerEvent): boolean => {
+        if (!wanderingCat.group.visible) return false;
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        return raycaster.intersectObject(wanderingCat.group, true).length > 0;
+      };
+
       const onPointerDown = (e: PointerEvent) => {
         downX = e.clientX;
         downY = e.clientY;
         if (e.button !== 0) return;
+        if (hitWanderingCat(e)) return;
 
         if (settingsRef.current.mode === 'draw-wall') {
           const hit = getTerrainHit(e);
@@ -1180,6 +1237,14 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
 
       const onPointerUp = (e: PointerEvent) => {
         if (e.button !== 0) return;
+
+        if (!stroke.active && Math.hypot(e.clientX - downX, e.clientY - downY) <= 7 && hitWanderingCat(e)) {
+          wanderingCat.triggerHappy();
+          sound.playCatMeow();
+          sendCatHome();
+          showCatToast('小橘猫伸了个懒腰，溜回南洋茶室了');
+          return;
+        }
 
         if (stroke.active) {
           stroke.active = false;
@@ -1226,6 +1291,11 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
       const resizeObserver = new ResizeObserver(handleResize);
       resizeObserver.observe(container);
 
+      const unsubscribeCat = subscribeCatHost((host) => {
+        wanderingCat.group.visible = host === 'meadow-ruins';
+        if (pausedRef.current) renderer.render(scene, camera);
+      });
+
       // Animation loop
       let rafId = 0;
       let lastTime = performance.now();
@@ -1233,6 +1303,9 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
 
       const renderFrame = (dt: number) => {
         simTime += dt;
+        if (wanderingCat.group.visible) {
+          wanderingCat.update(dt, simTime);
+        }
         const s = settingsRef.current;
         const lt = lightingTargets[s.lighting];
         const k = 1 - Math.exp(-dt * 3.0);
@@ -1413,6 +1486,7 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
 
       return () => {
         stopLoop();
+        unsubscribeCat();
         sceneApiRef.current = null;
         canvas.removeEventListener('contextmenu', onContextMenu);
         canvas.removeEventListener('pointerdown', onPointerDown);
@@ -1431,6 +1505,11 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full" />
+        {catToast && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/20 bg-black/60 px-3.5 py-1.5 text-xs tracking-wide text-amber-100/95 shadow-lg backdrop-blur-md">
+            {catToast}
+          </div>
+        )}
       </div>
     );
   }

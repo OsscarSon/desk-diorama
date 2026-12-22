@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   Camera,
   Check,
+  Mail,
   Maximize2,
   Minimize2,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -27,6 +29,8 @@ interface ControlBarProps {
   onToggleMute: () => void;
   onReset: () => void;
   onCapture: () => boolean;
+  onCapturePostcard: () => void;
+  onShareLink: () => void;
 }
 
 export function ControlBar({
@@ -39,6 +43,8 @@ export function ControlBar({
   onToggleMute,
   onReset,
   onCapture,
+  onCapturePostcard,
+  onShareLink,
 }: ControlBarProps) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [justCaptured, setJustCaptured] = useState(false);
@@ -49,7 +55,6 @@ export function ControlBar({
   const hasControls = scene.controls.length > 0;
 
   useEffect(() => {
-    // Collapse parameter panel when switching scenes
     setPanelOpen(false);
   }, [scene.id]);
 
@@ -111,8 +116,8 @@ export function ControlBar({
     if (ctrl.type === 'select') {
       const currentValue = String(values[ctrl.key] ?? '');
       return (
-        <div key={ctrl.key} className="space-y-2">
-          <div className={`text-[11.5px] font-medium ${mutedTextClass}`}>
+        <div key={ctrl.key} className="space-y-1.5">
+          <div className={`text-[11px] font-medium ${mutedTextClass}`}>
             {ctrl.label}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -123,7 +128,7 @@ export function ControlBar({
                   key={opt.value}
                   type="button"
                   onClick={() => onChangeValue(ctrl.key, opt.value)}
-                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-[12px] transition ${
+                  className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11.5px] transition ${
                     selected
                       ? isLight
                         ? 'border-stone-900 bg-stone-900 text-stone-50'
@@ -166,7 +171,7 @@ export function ControlBar({
 
       return (
         <div key={ctrl.key} className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11.5px]">
+          <div className="flex items-center justify-between text-[11px]">
             <label htmlFor={`ctrl-${ctrl.key}`} className={`font-medium ${mutedTextClass}`}>
               {ctrl.label}
             </label>
@@ -202,7 +207,7 @@ export function ControlBar({
       const checked = Boolean(values[ctrl.key]);
       return (
         <div key={ctrl.key} className="flex items-center justify-between">
-          <span className={`text-[12px] font-medium ${mutedTextClass}`}>
+          <span className={`text-[11.5px] font-medium ${mutedTextClass}`}>
             {ctrl.label}
           </span>
           <button
@@ -235,10 +240,14 @@ export function ControlBar({
         key={ctrl.key}
         type="button"
         onClick={() => onTriggerAction(ctrl.key)}
-        className={`flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-medium transition active:scale-[0.98] ${
-          isLight
-            ? 'border-stone-900/18 bg-stone-900 text-stone-50 hover:bg-stone-800'
-            : 'border-white/14 bg-white/12 text-zinc-100 hover:bg-white/20'
+        className={`flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11.5px] font-medium transition active:scale-[0.98] ${
+          ctrl.key === 'detonate'
+            ? isLight
+              ? 'border-amber-700/30 bg-amber-700 text-amber-50 hover:bg-amber-800'
+              : 'border-amber-400/35 bg-amber-500/22 text-amber-100 hover:bg-amber-500/32'
+            : isLight
+              ? 'border-stone-900/18 bg-stone-900 text-stone-50 hover:bg-stone-800'
+              : 'border-white/14 bg-white/12 text-zinc-100 hover:bg-white/20'
         }`}
       >
         <Sparkles className="h-3.5 w-3.5" />
@@ -249,47 +258,69 @@ export function ControlBar({
 
   return (
     <div className="fixed right-4 bottom-4 z-30 flex flex-col items-end gap-2.5">
-      {/* Collapsible parameter drawer */}
       {panelOpen && (
         <div
           role="region"
           aria-label="场景参数设置"
-          className={`w-[272px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border backdrop-blur-xl transition ${surfaceClass}`}
+          className={`flex max-h-[calc(100vh-100px)] w-[276px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border backdrop-blur-xl transition ${surfaceClass}`}
         >
           <div
-            className={`flex items-center justify-between border-b px-3.5 py-2.5 ${dividerClass}`}
+            className={`flex items-center justify-between gap-2 border-b px-3.5 py-2.5 ${dividerClass}`}
           >
             <div className="min-w-0">
-              <div className="truncate text-[12.5px] font-semibold">
+              <div className="truncate text-[12px] font-semibold">
                 {scene.name}
               </div>
-              <div className={`text-[10.5px] ${mutedTextClass}`}>
-                参数与显示设置
+              <div className={`text-[10px] ${mutedTextClass}`}>
+                {scene.groupLabel}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleToggleFullscreen}
-              title={isFullscreen ? '退出全屏' : '进入全屏'}
-              aria-label={isFullscreen ? '退出全屏' : '进入全屏'}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${getBtnClass(
-                isFullscreen
-              )}`}
-            >
-              {isFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" />
-              )}
-            </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={onShareLink}
+                title="复制分享链接"
+                aria-label="复制分享链接"
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${getBtnClass(false)}`}
+              >
+                <Share2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onCapturePostcard}
+                disabled={!isReady}
+                title="导出复古明信片"
+                aria-label="导出复古明信片"
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${getBtnClass(false, !isReady)}`}
+              >
+                <Mail className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                title={isFullscreen ? '退出全屏' : '进入全屏'}
+                aria-label={isFullscreen ? '退出全屏' : '进入全屏'}
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${getBtnClass(isFullscreen)}`}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
           </div>
 
-          <div className="space-y-4 p-3.5">
+          <div
+            className={`space-y-3 overflow-y-auto p-3.5 ${
+              isLight ? 'diorama-scroll-light' : 'diorama-scroll'
+            }`}
+          >
             {hasControls ? (
               scene.controls.map(renderControl)
             ) : (
               <p className={`text-[11.5px] leading-relaxed ${mutedTextClass}`}>
-                该场景尚在规划中，完成后将在此呈现专属参数滑块与交互开关。
+                该场景尚在规划中。
               </p>
             )}
           </div>
@@ -300,39 +331,23 @@ export function ControlBar({
       <div
         className={`flex items-center gap-1 rounded-2xl border p-1.5 backdrop-blur-xl transition ${surfaceClass}`}
       >
-        {/* 1. 参数设置 */}
         <button
           type="button"
           onClick={() => setPanelOpen((v) => !v)}
           title="参数设置"
           aria-label="参数设置"
           aria-expanded={panelOpen}
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(
-            panelOpen
-          )}`}
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(panelOpen)}`}
         >
           <SlidersHorizontal className="h-[17px] w-[17px]" />
         </button>
 
-        {/* 2. 音效开关 */}
         <button
           type="button"
           onClick={scene.hasAudio ? onToggleMute : undefined}
           disabled={!scene.hasAudio}
-          title={
-            !scene.hasAudio
-              ? '当前场景无音效'
-              : muted
-                ? '开启音效'
-                : '静音'
-          }
-          aria-label={
-            !scene.hasAudio
-              ? '当前场景无音效'
-              : muted
-                ? '开启音效'
-                : '静音'
-          }
+          title={!scene.hasAudio ? '当前场景无音效' : muted ? '开启音效' : '静音'}
+          aria-label={!scene.hasAudio ? '当前场景无音效' : muted ? '开启音效' : '静音'}
           className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(
             scene.hasAudio && !muted,
             !scene.hasAudio
@@ -345,38 +360,24 @@ export function ControlBar({
           )}
         </button>
 
-        {/* 3. 重置画面 */}
         <button
           type="button"
           onClick={isReady ? onReset : undefined}
           disabled={!isReady}
           title={isReady ? '重置画面' : '占位场景无需重置'}
           aria-label="重置画面"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(
-            false,
-            !isReady
-          )}`}
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(false, !isReady)}`}
         >
           <RotateCcw className="h-[17px] w-[17px]" />
         </button>
 
-        {/* 4. 截图 */}
         <button
           type="button"
           onClick={isReady ? handleCaptureClick : undefined}
           disabled={!isReady}
-          title={
-            !isReady
-              ? '占位场景不支持截图'
-              : justCaptured
-                ? '已保存截图'
-                : '截图导出 PNG'
-          }
+          title={!isReady ? '占位场景不支持截图' : justCaptured ? '已保存截图' : '截图导出 PNG'}
           aria-label="截图导出"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(
-            justCaptured,
-            !isReady
-          )}`}
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${getBtnClass(justCaptured, !isReady)}`}
         >
           {justCaptured ? (
             <Check className="h-[17px] w-[17px]" />

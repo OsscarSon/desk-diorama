@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
@@ -17,6 +17,98 @@ type SurfaceMode = 'sand' | 'water';
 type RakeProngs = '1' | '3' | '5';
 type ToolMode = 'rake' | 'move-stone';
 type SeasonMode = 'none' | 'sakura' | 'snow';
+
+interface RakeStrokeSegment {
+  x0: number;
+  y0: number; // world z coordinate
+  x1: number;
+  y1: number; // world z coordinate
+  prongs: number;
+}
+
+const MAX_RECORDED_STROKES = 1800;
+const MAX_SHARED_STROKES = 320;
+const REPLAY_DURATION_SEC = 6.8;
+
+function encodeBase64Url(str: string): string {
+  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeBase64Url(encoded: string): string {
+  let b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4 !== 0) b64 += '=';
+  return atob(b64);
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function buildDefaultZenChoreography(
+  obstacles: ReadonlyArray<Obstacle>
+): RakeStrokeSegment[] {
+  const segs: RakeStrokeSegment[] = [];
+
+  // 1. Serene horizontal sweeping waves from back to front
+  const rows = 5;
+  const xStart = -HALF_W + 0.55;
+  const xEnd = HALF_W - 0.55;
+  const steps = 28;
+  for (let r = 0; r < rows; r++) {
+    const zBase = -HALF_D + 0.95 + (r / (rows - 1)) * (TRAY_D - 1.9);
+    const reverse = r % 2 === 1;
+    let prevX: number | null = null;
+    let prevZ: number | null = null;
+    for (let s = 0; s <= steps; s++) {
+      const t = reverse ? 1 - s / steps : s / steps;
+      const x = xStart + (xEnd - xStart) * t;
+      const z = zBase + Math.sin(x * 0.55 + r * 0.4) * 0.24;
+      if (minObstacleDist(x, z, obstacles) < 0.34) {
+        prevX = null;
+        prevZ = null;
+        continue;
+      }
+      if (prevX !== null && prevZ !== null) {
+        segs.push({ x0: prevX, y0: prevZ, x1: x, y1: z, prongs: 5 });
+      }
+      prevX = x;
+      prevZ = z;
+    }
+  }
+
+  // 2. Graceful concentric zen rings orbiting each main rock island & lantern
+  const rings: Array<{ cx: number; cz: number; radii: number[] }> = [
+    { cx: obstacles[0].x + 0.2, cz: obstacles[0].z + 0.22, radii: [1.55, 2.08] },
+    { cx: obstacles[3].x + 0.25, cz: obstacles[3].z - 0.12, radii: [1.28, 1.76] },
+    { cx: obstacles[5].x, cz: obstacles[5].z, radii: [1.2, 1.66] },
+  ];
+  for (const ring of rings) {
+    for (const rad of ring.radii) {
+      const arcSteps = 32;
+      let prevX: number | null = null;
+      let prevZ: number | null = null;
+      for (let i = 0; i <= arcSteps; i++) {
+        const a = (i / arcSteps) * Math.PI * 2;
+        const x = ring.cx + Math.cos(a) * rad;
+        const z = ring.cz + Math.sin(a) * rad;
+        const inBounds =
+          Math.abs(x) < HALF_W - 0.22 && Math.abs(z) < HALF_D - 0.22;
+        if (!inBounds || minObstacleDist(x, z, obstacles) < 0.16) {
+          prevX = null;
+          prevZ = null;
+          continue;
+        }
+        if (prevX !== null && prevZ !== null) {
+          segs.push({ x0: prevX, y0: prevZ, x1: x, y1: z, prongs: 3 });
+        }
+        prevX = x;
+        prevZ = z;
+      }
+    }
+  }
+
+  return segs;
+}
 
 const TRAY_W = 11.2;
 const TRAY_D = 7.6;
@@ -908,6 +1000,8 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
   function ZenSandScene({ values, paused, muted, onCanvasThemeChange }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const [statusText, setStatusText] = useState<string | null>(null);
+    const statusTimerRef = useRef<number | null>(null);
 
     const stateRef = useRef<{
       paused: boolean;
@@ -933,6 +1027,8 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       setMuted: (m: boolean) => void;
       captureFrame: () => string | null;
       triggerAction: (key: string) => void;
+      exportState: () => string | null;
+      importState: (encoded: string) => void;
       syncParams: () => void;
     } | null>(null);
 
@@ -971,6 +1067,8 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       setMuted: (m: boolean) => apiRef.current?.setMuted(m),
       captureFrame: () => apiRef.current?.captureFrame() ?? null,
       triggerAction: (key: string) => apiRef.current?.triggerAction(key),
+      exportState: () => apiRef.current?.exportState() ?? null,
+      importState: (encoded: string) => apiRef.current?.importState(encoded),
     }));
 
     useEffect(() => {
@@ -1655,8 +1753,44 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       updateSeasonMatrices(0, 0, false);
 
       // === Sand Raking & Water Ripple Math ===
-      const stampRakeProng = (wx: number, wz: number, dirX: number, dirZ: number) => {
-        const count = Number(stateRef.current.rakeProngs);
+      const recordedStrokes: RakeStrokeSegment[] = [];
+      const pushRecordedStroke = (
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        prongs: number
+      ) => {
+        recordedStrokes.push({ x0, y0, x1, y1, prongs });
+        if (recordedStrokes.length > MAX_RECORDED_STROKES) {
+          recordedStrokes.splice(0, recordedStrokes.length - MAX_RECORDED_STROKES);
+        }
+      };
+
+      const setCursorProngVisual = (count: number) => {
+        const clamped = count === 1 || count === 3 || count === 5 ? count : 5;
+        const spacing = 0.28;
+        rakeBar.scale.z = Math.max(0.24, (clamped - 1) * spacing + 0.24);
+        for (let i = 0; i < prongMeshes.length; i++) {
+          const active = i < clamped;
+          prongMeshes[i].visible = active;
+          if (active) {
+            prongMeshes[i].position.z = (i - (clamped - 1) * 0.5) * spacing;
+          }
+        }
+      };
+
+      const stampRakeProng = (
+        wx: number,
+        wz: number,
+        dirX: number,
+        dirZ: number,
+        prongsOverride?: number
+      ) => {
+        const count =
+          prongsOverride === 1 || prongsOverride === 3 || prongsOverride === 5
+            ? prongsOverride
+            : Number(stateRef.current.rakeProngs);
         const spacing = 0.28;
         // Perpendicular unit vector
         const perpX = -dirZ;
@@ -1995,6 +2129,10 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         // Avoid blocking orbit when clicking directly on rocks/lantern
         if (minObstacleDist(tmpHit.x, tmpHit.z, obstacles) < 0.04) return;
 
+        if (replayActive && !isRecordingVideo) {
+          stopTimelapse();
+        }
+
         isInteracting = true;
         controls.enabled = false;
         lastHit.copy(tmpHit);
@@ -2104,11 +2242,13 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
             lastSoundTime = now;
           }
         } else {
+          const prongs = Number(stateRef.current.rakeProngs);
           const steps = Math.max(1, Math.min(18, Math.ceil(dist / 0.065)));
           for (let s = 1; s <= steps; s++) {
             const t = s / steps;
-            stampRakeProng(lastHit.x + dx * t, lastHit.z + dz * t, nx, nz);
+            stampRakeProng(lastHit.x + dx * t, lastHit.z + dz * t, nx, nz, prongs);
           }
+          pushRecordedStroke(lastHit.x, lastHit.z, tmpHit.x, tmpHit.z, prongs);
           sandDirty = true;
           sound.setSandRake(true, Math.min(1, dist * 4.2));
         }
@@ -2187,6 +2327,203 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       let shakeTime = 0;
       const SHAKE_DURATION = 0.95;
 
+      // === Timelapse Replay & Video Export State ===
+      let replayActive = false;
+      let replayElapsed = 0;
+      let replayIndex = 0;
+      let replayList: RakeStrokeSegment[] = [];
+      let replayOnComplete: (() => void) | null = null;
+      let isRecordingVideo = false;
+      let activeRecorder: MediaRecorder | null = null;
+      let activeStream: MediaStream | null = null;
+      let recordStopTimer: number | null = null;
+      let unmounted = false;
+
+      const showStatus = (msg: string | null, autoClearMs = 0) => {
+        if (statusTimerRef.current !== null) {
+          window.clearTimeout(statusTimerRef.current);
+          statusTimerRef.current = null;
+        }
+        if (unmounted) return;
+        setStatusText(msg);
+        if (msg && autoClearMs > 0) {
+          statusTimerRef.current = window.setTimeout(() => {
+            statusTimerRef.current = null;
+            if (!unmounted) setStatusText(null);
+          }, autoClearMs);
+        }
+      };
+
+      const stampStrokeSegment = (seg: RakeStrokeSegment) => {
+        const dx = seg.x1 - seg.x0;
+        const dz = seg.y1 - seg.y0;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.005) return;
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const steps = Math.max(1, Math.min(18, Math.ceil(dist / 0.065)));
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          stampRakeProng(seg.x0 + dx * t, seg.y0 + dz * t, nx, nz, seg.prongs);
+        }
+      };
+
+      const stopTimelapse = () => {
+        replayActive = false;
+        replayOnComplete = null;
+        rakeCursor.visible = false;
+        updateRakeCursorShape();
+        sound.setSandRake(false, 0);
+      };
+
+      const cleanupRecorder = () => {
+        if (recordStopTimer !== null) {
+          window.clearTimeout(recordStopTimer);
+          recordStopTimer = null;
+        }
+        if (activeRecorder && activeRecorder.state !== 'inactive') {
+          try {
+            activeRecorder.onstop = null;
+            activeRecorder.stop();
+          } catch {
+            // ignore
+          }
+        }
+        activeRecorder = null;
+        if (activeStream) {
+          for (const track of activeStream.getTracks()) {
+            track.stop();
+          }
+          activeStream = null;
+        }
+        isRecordingVideo = false;
+      };
+
+      const startTimelapse = (onComplete?: () => void) => {
+        shakeActive = false;
+        trayGroup.position.set(0, 0, 0);
+        trayGroup.rotation.z = 0;
+
+        // Always show the dry zen sand surface while watching it rake itself
+        surfaceUniforms.uIsWater.value = 0.0;
+        sandHeight.fill(0);
+        sandDirty = true;
+        packHeightToTexture(sandHeight, aoMask, texData, heightTex, false);
+
+        replayList =
+          recordedStrokes.length > 0
+            ? recordedStrokes.slice()
+            : buildDefaultZenChoreography(obstacles);
+        replayIndex = 0;
+        replayElapsed = 0;
+        replayActive = replayList.length > 0;
+        replayOnComplete = onComplete ?? null;
+        rakeBar.visible = true;
+        waterRing.visible = false;
+        if (!replayActive) {
+          onComplete?.();
+        } else {
+          startLoop();
+        }
+      };
+
+      const startVideoExport = () => {
+        cleanupRecorder();
+        if (
+          typeof MediaRecorder === 'undefined' ||
+          typeof canvas.captureStream !== 'function'
+        ) {
+          showStatus('浏览器不支持视频录制', 3200);
+          return;
+        }
+
+        const candidates = [
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm',
+        ];
+        const mimeType =
+          candidates.find((t) => {
+            try {
+              return MediaRecorder.isTypeSupported(t);
+            } catch {
+              return false;
+            }
+          }) ?? '';
+
+        let stream: MediaStream;
+        let recorder: MediaRecorder;
+        try {
+          stream = canvas.captureStream(30);
+          recorder = mimeType
+            ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3500000 })
+            : new MediaRecorder(stream);
+        } catch {
+          showStatus('浏览器不支持视频录制', 3200);
+          return;
+        }
+
+        const chunks: Blob[] = [];
+        activeStream = stream;
+        activeRecorder = recorder;
+        isRecordingVideo = true;
+        showStatus('录制延时视频中...');
+
+        recorder.ondataavailable = (ev: BlobEvent) => {
+          if (ev.data && ev.data.size > 0) {
+            chunks.push(ev.data);
+          }
+        };
+
+        recorder.onerror = () => {
+          cleanupRecorder();
+          showStatus('浏览器不支持视频录制', 3200);
+        };
+
+        recorder.onstop = () => {
+          const finalType = recorder.mimeType || 'video/webm';
+          if (activeStream) {
+            for (const track of activeStream.getTracks()) {
+              track.stop();
+            }
+            activeStream = null;
+          }
+          activeRecorder = null;
+          isRecordingVideo = false;
+          if (!unmounted && chunks.length > 0) {
+            const blob = new Blob(chunks, { type: finalType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'desk-diorama-zen-sand-timelapse.webm';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+          }
+          showStatus(null);
+        };
+
+        try {
+          recorder.start(100);
+        } catch {
+          cleanupRecorder();
+          showStatus('浏览器不支持视频录制', 3200);
+          return;
+        }
+
+        startTimelapse(() => {
+          if (activeRecorder && activeRecorder.state !== 'inactive') {
+            recordStopTimer = window.setTimeout(() => {
+              recordStopTimer = null;
+              if (activeRecorder && activeRecorder.state !== 'inactive') {
+                activeRecorder.stop();
+              }
+            }, 450);
+          }
+        });
+      };
+
       // === Animation Loop ===
       let rafId = 0;
       let lastTime = performance.now();
@@ -2247,8 +2584,46 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
           }
         }
 
+        // Timelapse replay playback
+        if (replayActive) {
+          replayElapsed += dt;
+          const progress = Math.min(1, replayElapsed / REPLAY_DURATION_SEC);
+          const targetIdx = Math.min(
+            replayList.length,
+            Math.floor(progress * replayList.length)
+          );
+          if (targetIdx > replayIndex) {
+            let lastSeg: RakeStrokeSegment | null = null;
+            for (let s = replayIndex; s < targetIdx; s++) {
+              const seg = replayList[s];
+              stampStrokeSegment(seg);
+              lastSeg = seg;
+            }
+            replayIndex = targetIdx;
+            sandDirty = true;
+            if (lastSeg) {
+              const dx = lastSeg.x1 - lastSeg.x0;
+              const dz = lastSeg.y1 - lastSeg.y0;
+              rakeCursor.visible = true;
+              rakeBar.visible = true;
+              waterRing.visible = false;
+              setCursorProngVisual(lastSeg.prongs);
+              rakeCursor.position.set(lastSeg.x1, SAND_BASE_Y + 0.14, lastSeg.y1);
+              if (Math.hypot(dx, dz) > 0.004) {
+                rakeCursor.rotation.y = Math.atan2(-dz, dx);
+              }
+              sound.setSandRake(true, 0.34);
+            }
+          }
+          if (replayIndex >= replayList.length) {
+            const done = replayOnComplete;
+            stopTimelapse();
+            done?.();
+          }
+        }
+
         // Update simulation & upload heightfield texture
-        if (stateRef.current.surfaceMode === 'water') {
+        if (stateRef.current.surfaceMode === 'water' && !replayActive) {
           dropTimer -= dt;
           if (dropTimer <= 0) {
             dropTimer = 2.8 + Math.random() * 2.2;
@@ -2383,8 +2758,149 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         if (stateRef.current.paused) renderFrame();
       };
 
+      const exportState = (): string | null => {
+        try {
+          const recent = recordedStrokes
+            .slice(-MAX_SHARED_STROKES)
+            .map((s) => ({
+              x0: round2(s.x0),
+              y0: round2(s.y0),
+              x1: round2(s.x1),
+              y1: round2(s.y1),
+              prongs: s.prongs,
+            }));
+          const payload = {
+            surfaceMode: stateRef.current.surfaceMode,
+            season: stateRef.current.season,
+            obstacles: obstacles.map((o, id) => ({
+              id,
+              x: round2(o.x),
+              z: round2(o.z),
+            })),
+            strokes: recent,
+          };
+          return encodeBase64Url(JSON.stringify(payload));
+        } catch {
+          return null;
+        }
+      };
+
+      const importState = (encoded: string): void => {
+        try {
+          const raw = decodeBase64Url(encoded);
+          const parsed: unknown = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          const obj = parsed as Record<string, unknown>;
+
+          if (obj.surfaceMode === 'sand' || obj.surfaceMode === 'water') {
+            stateRef.current.surfaceMode = obj.surfaceMode;
+            prevMode = obj.surfaceMode;
+          }
+          if (
+            obj.season === 'none' ||
+            obj.season === 'sakura' ||
+            obj.season === 'snow'
+          ) {
+            stateRef.current.season = obj.season;
+          }
+          if (Array.isArray(obj.obstacles)) {
+            for (const item of obj.obstacles) {
+              if (!item || typeof item !== 'object') continue;
+              const rec = item as Record<string, unknown>;
+              const id = rec.id;
+              const x = rec.x;
+              const z = rec.z;
+              if (
+                typeof id === 'number' &&
+                Number.isInteger(id) &&
+                id >= 0 &&
+                id < obstacles.length &&
+                typeof x === 'number' &&
+                Number.isFinite(x) &&
+                typeof z === 'number' &&
+                Number.isFinite(z)
+              ) {
+                const margin = draggableProps[id].clearanceR + 0.14;
+                const cx = THREE.MathUtils.clamp(x, -HALF_W + margin, HALF_W - margin);
+                const cz = THREE.MathUtils.clamp(z, -HALF_D + margin, HALF_D - margin);
+                obstacles[id].x = cx;
+                obstacles[id].z = cz;
+                draggableProps[id].targetX = cx;
+                draggableProps[id].targetZ = cz;
+                draggableProps[id].object.position.set(
+                  cx,
+                  draggableProps[id].baseY,
+                  cz
+                );
+              }
+            }
+          }
+
+          syncLanternUniformPos();
+          buildObstacleMasks(aoMask, solidMask, obstacles, -1);
+
+          stopTimelapse();
+          recordedStrokes.length = 0;
+          if (Array.isArray(obj.strokes) && obj.strokes.length > 0) {
+            sandHeight.fill(0);
+            for (const s of obj.strokes) {
+              if (!s || typeof s !== 'object') continue;
+              const rec = s as Record<string, unknown>;
+              const x0 = rec.x0;
+              const y0 = rec.y0;
+              const x1 = rec.x1;
+              const y1 = rec.y1;
+              const prongs =
+                rec.prongs === 1 || rec.prongs === 3 || rec.prongs === 5
+                  ? rec.prongs
+                  : 5;
+              if (
+                typeof x0 === 'number' &&
+                Number.isFinite(x0) &&
+                typeof y0 === 'number' &&
+                Number.isFinite(y0) &&
+                typeof x1 === 'number' &&
+                Number.isFinite(x1) &&
+                typeof y1 === 'number' &&
+                Number.isFinite(y1)
+              ) {
+                const seg: RakeStrokeSegment = {
+                  x0: THREE.MathUtils.clamp(x0, -HALF_W, HALF_W),
+                  y0: THREE.MathUtils.clamp(y0, -HALF_D, HALF_D),
+                  x1: THREE.MathUtils.clamp(x1, -HALF_W, HALF_W),
+                  y1: THREE.MathUtils.clamp(y1, -HALF_D, HALF_D),
+                  prongs,
+                };
+                pushRecordedStroke(seg.x0, seg.y0, seg.x1, seg.y1, seg.prongs);
+                stampStrokeSegment(seg);
+              }
+            }
+          } else {
+            fillZenDefaultPattern(sandHeight, obstacles);
+          }
+
+          applySeasonVisibility();
+          updateSeasonMatrices(0, elapsed, false);
+          updateRakeCursorShape();
+          const isWater = stateRef.current.surfaceMode === 'water';
+          surfaceUniforms.uIsWater.value = isWater ? 1.0 : 0.0;
+          packHeightToTexture(
+            isWater ? waveCurr : sandHeight,
+            aoMask,
+            texData,
+            heightTex,
+            isWater
+          );
+          renderFrame();
+        } catch {
+          // Ignore malformed share payloads safely
+        }
+      };
+
       const triggerReset = () => {
         shakeActive = false;
+        stopTimelapse();
+        recordedStrokes.length = 0;
         draggingProp = null;
         hoveredProp = null;
         moveRing.visible = false;
@@ -2424,10 +2940,15 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
 
       const triggerAction = (key: string) => {
         if (key === 'shakeReset') {
+          stopTimelapse();
           shakeActive = true;
           shakeTime = 0;
           sound.playMistSpray();
           startLoop();
+        } else if (key === 'replayTimelapse') {
+          startTimelapse();
+        } else if (key === 'exportVideo') {
+          startVideoExport();
         }
       };
 
@@ -2448,6 +2969,8 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         },
         captureFrame: () => captureRendererFrame(renderer, scene, camera),
         triggerAction,
+        exportState,
+        importState,
         syncParams,
       };
 
@@ -2480,7 +3003,14 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       if (!stateRef.current.paused) startLoop();
 
       return () => {
+        unmounted = true;
         stopLoop();
+        stopTimelapse();
+        cleanupRecorder();
+        if (statusTimerRef.current !== null) {
+          window.clearTimeout(statusTimerRef.current);
+          statusTimerRef.current = null;
+        }
         observer.disconnect();
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
@@ -2501,6 +3031,11 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         style={{ touchAction: 'none' }}
       >
         <canvas ref={canvasRef} className="block h-full w-full cursor-crosshair" />
+        {statusText && (
+          <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full border border-stone-200/20 bg-stone-950/75 px-4 py-1.5 text-xs tracking-wide text-stone-100/95 shadow-lg backdrop-blur-md">
+            {statusText}
+          </div>
+        )}
       </div>
     );
   }

@@ -335,6 +335,172 @@ export class DioramaSound {
     });
   }
 
+  public playSquish(intensity = 0.7): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const power = Math.max(0.25, Math.min(1.2, intensity));
+
+    // Soft bouncy silicone wobble tone
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160 + power * 60, now);
+    osc.frequency.exponentialRampToValueAtTime(340 + power * 120, now + 0.055);
+    osc.frequency.exponentialRampToValueAtTime(125, now + 0.22);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.095 * power, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.26);
+
+    // Subtle soft air release puff
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1600, now);
+    filter.Q.setValueAtTime(1.4, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.linearRampToValueAtTime(0.032 * power, now + 0.02);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    src.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(ctx.destination);
+    src.start(now, Math.random() * 0.4, 0.16);
+  }
+
+  public playExplosion(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Punchy low-end cinematic boom (pleasant, never harsh)
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(145, now);
+    sub.frequency.exponentialRampToValueAtTime(32, now + 0.48);
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(0.24, now + 0.012);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.68);
+
+    // Filtered crackle burst
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2600, now);
+    lp.frequency.exponentialRampToValueAtTime(280, now + 0.55);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+    src.connect(lp);
+    lp.connect(nGain);
+    nGain.connect(ctx.destination);
+    src.start(now, Math.random() * 0.3, 0.62);
+  }
+
+  public playMagneticSnap(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = [330, 494, 659, 988];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t0 = now + idx * 0.04;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f * 0.85, t0);
+      osc.frequency.exponentialRampToValueAtTime(f, t0 + 0.055);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.065, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.3);
+    });
+  }
+
+  public playMusicBoxNote(
+    instrument: 'forest' | 'stream' | 'cottage' | 'terrace',
+    step = 0
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25];
+    const base = scale[((step % scale.length) + scale.length) % scale.length];
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    if (instrument === 'forest') {
+      // Warm wooden marimba
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(base, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.08, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    } else if (instrument === 'stream') {
+      // Liquid water droplet plink
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * 1.15, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.75, now + 0.09);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.065, now + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    } else if (instrument === 'cottage') {
+      // Sparkling music box celesta
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * 2, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+    } else {
+      // Soft plucked koto terrace
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(base * 0.75, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.07, now + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+    }
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.9);
+  }
+
+  public playWaterPlop(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(290, now);
+    osc.frequency.exponentialRampToValueAtTime(620, now + 0.07);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.08, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
   public setSandRake(active: boolean, intensity = 0.5): void {
     if (this.disposed) return;
     if (!active || this.muted) {

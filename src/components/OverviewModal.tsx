@@ -155,7 +155,7 @@ export function OverviewModal({
                                     : 'text-zinc-500'
                               }`}
                             >
-                              {scene.id}
+                              {scene.groupLabel} · {scene.id}
                             </span>
                           </div>
 

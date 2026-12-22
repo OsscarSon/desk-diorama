@@ -8,6 +8,7 @@ import {
   useState,
   type LazyExoticComponent,
 } from 'react';
+import { Eye } from 'lucide-react';
 import { ControlBar } from './components/ControlBar';
 import { OverviewModal } from './components/OverviewModal';
 import { PlaceholderScene } from './components/PlaceholderScene';
@@ -15,6 +16,7 @@ import { SceneErrorBoundary } from './components/SceneErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { usePageVisibility } from './hooks/usePageVisibility';
 import { DEFAULT_SCENE_ID, getSceneById, SCENES } from './scenes/registry';
+import { composeVintagePostcard } from './utils/postcard';
 import type {
   CanvasTheme,
   SceneComponent,
@@ -23,12 +25,9 @@ import type {
   SceneHandle,
 } from './types/scene';
 
-// Cache lazy wrappers per scene id so React doesn't recreate them every render
 const lazySceneCache = new Map<string, LazyExoticComponent<SceneComponent>>();
 
-function getLazyScene(
-  entry: SceneEntry
-): LazyExoticComponent<SceneComponent> | null {
+function getLazyScene(entry: SceneEntry): LazyExoticComponent<SceneComponent> | null {
   if (!entry.loader) return null;
   let cached = lazySceneCache.get(entry.id);
   if (!cached) {
@@ -38,13 +37,25 @@ function getLazyScene(
   return cached;
 }
 
-function readSceneIdFromHash(): string {
-  if (typeof window === 'undefined') return DEFAULT_SCENE_ID;
-  const raw = window.location.hash.replace(/^#/, '').trim();
-  if (raw && getSceneById(raw)) {
-    return raw;
+function parseHash(): { sceneId: string; shareState: string | null } {
+  if (typeof window === 'undefined') {
+    return { sceneId: DEFAULT_SCENE_ID, shareState: null };
   }
-  return DEFAULT_SCENE_ID;
+  const raw = window.location.hash.replace(/^#/, '').trim();
+  if (!raw) return { sceneId: DEFAULT_SCENE_ID, shareState: null };
+  const [idPart, queryPart] = raw.split('?');
+  const sceneId = getSceneById(idPart) ? idPart : DEFAULT_SCENE_ID;
+  let shareState: string | null = null;
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    shareState = params.get('s');
+  }
+  return { sceneId, shareState };
+}
+
+function isWallpaperParam(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('wallpaper') === '1';
 }
 
 function buildInitialValuesMap(): Record<string, SceneControlValues> {
@@ -61,17 +72,43 @@ function getInitialSidebarOpen(): boolean {
 }
 
 export default function App() {
-  const [activeSceneId, setActiveSceneId] = useState<string>(readSceneIdFromHash);
-  const [valuesByScene, setValuesByScene] = useState<
-    Record<string, SceneControlValues>
-  >(buildInitialValuesMap);
+  const initialHash = useMemo(() => parseHash(), []);
+  const [activeSceneId, setActiveSceneId] = useState<string>(initialHash.sceneId);
+  const [pendingShareState, setPendingShareState] = useState<string | null>(
+    initialHash.shareState
+  );
+  const [valuesByScene, setValuesByScene] = useState<Record<string, SceneControlValues>>(
+    buildInitialValuesMap
+  );
   const [muted, setMuted] = useState<boolean>(true);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(getInitialSidebarOpen);
   const [overviewOpen, setOverviewOpen] = useState<boolean>(false);
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>('dark');
+  const [globalRealTime, setGlobalRealTime] = useState<boolean>(false);
+  const [autoTour, setAutoTour] = useState<boolean>(false);
+  const [wallpaperMode, setWallpaperMode] = useState<boolean>(isWallpaperParam);
+  const [toast, setToast] = useState<string | null>(null);
 
+  const toastTimerRef = useRef<number | null>(null);
   const sceneRef = useRef<SceneHandle | null>(null);
   const isPageVisible = usePageVisibility();
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const activeScene = useMemo<SceneEntry>(() => {
     return getSceneById(activeSceneId) ?? getSceneById(DEFAULT_SCENE_ID)!;
@@ -84,50 +121,73 @@ export default function App() {
     return getLazyScene(activeScene);
   }, [activeScene]);
 
-  // Reset UI chrome theme to dark whenever leaving a ready scene
   useEffect(() => {
     if (activeScene.status !== 'ready') {
       setCanvasTheme('dark');
     }
   }, [activeScene.id, activeScene.status]);
 
-  // Sync URL hash with current scene
+  // Apply URL share state once the mounted scene ref is ready
   useEffect(() => {
+    if (!pendingShareState) return;
+    const timer = window.setTimeout(() => {
+      if (sceneRef.current?.importState) {
+        try {
+          sceneRef.current.importState(pendingShareState);
+          showToast('已载入分享的箱庭布局');
+        } catch {
+          showToast('分享链接数据无效');
+        }
+        setPendingShareState(null);
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [activeScene.id, pendingShareState, showToast]);
+
+  // Sync URL hash cleanly (preserve share query only while pending)
+  useEffect(() => {
+    if (pendingShareState) return;
     const expectedHash = `#${activeScene.id}`;
     if (window.location.hash !== expectedHash) {
       window.history.replaceState(null, '', expectedHash);
     }
-  }, [activeScene.id]);
+  }, [activeScene.id, pendingShareState]);
 
-  // Listen for manual hash navigation
   useEffect(() => {
     const handleHashChange = () => {
-      const nextId = readSceneIdFromHash();
-      setActiveSceneId(nextId);
+      const parsed = parseHash();
+      setActiveSceneId(parsed.sceneId);
+      setPendingShareState(parsed.shareState);
     };
     window.addEventListener('hashchange', handleHashChange);
-    return () => {
-      window.removeEventListener('hashchange', handleHashChange);
-    };
+    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  // Auto-collapse drawer when resizing down to mobile viewport
+  // Auto-tour mode: smoothly cycle across all scenes every 25s
+  useEffect(() => {
+    if (!autoTour || !isPageVisible) return;
+    const id = window.setInterval(() => {
+      setActiveSceneId((curr) => {
+        const idx = SCENES.findIndex((s) => s.id === curr);
+        const next = SCENES[(idx + 1) % SCENES.length];
+        return next.id;
+      });
+    }, 25000);
+    return () => window.clearInterval(id);
+  }, [autoTour, isPageVisible]);
+
   useEffect(() => {
     let wasDesktop = window.innerWidth >= 768;
     const handleResize = () => {
       const isDesktop = window.innerWidth >= 768;
-      if (wasDesktop && !isDesktop) {
-        setSidebarOpen(false);
-      }
+      if (wasDesktop && !isDesktop) setSidebarOpen(false);
       wasDesktop = isDesktop;
     };
     window.addEventListener('resize', handleResize);
-    return () => {
-      window.removeEventListener('resize', handleResize);
-    };
+    return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Keyboard shortcuts: B toggles sidebar, Esc closes overview
+  // Keyboard shortcuts: B sidebar, H wallpaper hide, Esc close modal / exit wallpaper
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -137,35 +197,41 @@ export default function App() {
         target?.tagName === 'SELECT' ||
         target?.isContentEditable;
 
-      if (e.key === 'Escape' && overviewOpen) {
-        setOverviewOpen(false);
+      if (e.key === 'Escape') {
+        if (overviewOpen) {
+          setOverviewOpen(false);
+        } else if (wallpaperMode) {
+          setWallpaperMode(false);
+        }
         return;
       }
 
-      if (
-        !isTyping &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        (e.key === 'b' || e.key === 'B')
-      ) {
+      if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === 'b' || e.key === 'B') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
+      } else if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        setWallpaperMode((v) => {
+          const next = !v;
+          showToast(next ? '已进入壁纸隐身模式（按 H 恢复界面）' : '已恢复界面');
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [overviewOpen]);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [overviewOpen, wallpaperMode, showToast]);
 
-  // Propagate mute changes to active scene handle
   useEffect(() => {
     sceneRef.current?.setMuted(muted);
   }, [muted, activeScene.id]);
 
   const handleSelectScene = useCallback((id: string) => {
     if (!getSceneById(id)) return;
+    setAutoTour(false);
+    setPendingShareState(null);
     setActiveSceneId(id);
   }, []);
 
@@ -194,25 +260,61 @@ export default function App() {
     setMuted((prev) => !prev);
   }, []);
 
-  const handleCapture = useCallback((): boolean => {
-    const dataUrl = sceneRef.current?.captureFrame();
-    if (!dataUrl) return false;
-    const timestamp = new Date()
-      .toISOString()
-      .replace(/[:.]/g, '-')
-      .slice(0, 19);
+  const downloadDataUrl = (url: string, filename: string) => {
     const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = `desk-diorama-${activeScene.id}-${timestamp}.png`;
+    link.href = url;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  const handleCapture = useCallback((): boolean => {
+    const dataUrl = sceneRef.current?.captureFrame();
+    if (!dataUrl) return false;
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    downloadDataUrl(dataUrl, `desk-diorama-${activeScene.id}-${timestamp}.png`);
     return true;
   }, [activeScene.id]);
 
+  const handleCapturePostcard = useCallback(async () => {
+    const frame = sceneRef.current?.captureFrame();
+    if (!frame) return;
+    try {
+      const postcardUrl = await composeVintagePostcard(
+        frame,
+        activeScene.name,
+        activeScene.subtitle
+      );
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 10);
+      downloadDataUrl(
+        postcardUrl,
+        `desk-diorama-postcard-${activeScene.id}-${timestamp}.png`
+      );
+      showToast('已生成并保存复古明信片');
+    } catch {
+      showToast('明信片生成失败，请重试');
+    }
+  }, [activeScene.id, activeScene.name, activeScene.subtitle, showToast]);
+
+  const handleShareLink = useCallback(async () => {
+    const encoded = sceneRef.current?.exportState?.() ?? null;
+    const base = `${window.location.origin}${window.location.pathname}`;
+    const url = encoded
+      ? `${base}#${activeScene.id}?s=${encodeURIComponent(encoded)}`
+      : `${base}#${activeScene.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(encoded ? '已复制当前布局分享链接' : '已复制当前场景直达链接');
+    } catch {
+      showToast('无法自动复制，请从地址栏分享');
+    }
+  }, [activeScene.id, showToast]);
+
+  const isLight = canvasTheme === 'light';
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0e0e10]">
-      {/* Active scene fills 100% viewport — strictly 1 scene mounted at a time */}
       <main className="h-full w-full overflow-hidden">
         <SceneErrorBoundary key={activeScene.id} sceneName={activeScene.name}>
           {activeScene.status === 'ready' && ActiveLazyComponent ? (
@@ -229,6 +331,7 @@ export default function App() {
                 values={activeValues}
                 paused={!isPageVisible}
                 muted={muted}
+                globalRealTime={globalRealTime}
                 onCanvasThemeChange={setCanvasTheme}
               />
             </Suspense>
@@ -242,38 +345,84 @@ export default function App() {
         </SceneErrorBoundary>
       </main>
 
-      {/* Left floating collapsible sidebar */}
-      <Sidebar
-        open={sidebarOpen}
-        activeSceneId={activeScene.id}
-        canvasTheme={canvasTheme}
-        onToggleOpen={() => setSidebarOpen((v) => !v)}
-        onCloseMobile={() => setSidebarOpen(false)}
-        onSelectScene={handleSelectScene}
-        onOpenOverview={() => setOverviewOpen(true)}
-      />
+      {/* Chrome hidden in wallpaper mode (hover corner button appears gently to restore) */}
+      {!wallpaperMode ? (
+        <>
+          <Sidebar
+            open={sidebarOpen}
+            activeSceneId={activeScene.id}
+            canvasTheme={canvasTheme}
+            globalRealTime={globalRealTime}
+            autoTour={autoTour}
+            onToggleOpen={() => setSidebarOpen((v) => !v)}
+            onCloseMobile={() => setSidebarOpen(false)}
+            onSelectScene={handleSelectScene}
+            onOpenOverview={() => setOverviewOpen(true)}
+            onToggleRealTime={() => {
+              setGlobalRealTime((v) => {
+                showToast(!v ? '已开启：跟随真实时间变天' : '已关闭全局实时天色');
+                return !v;
+              });
+            }}
+            onToggleAutoTour={() => {
+              setAutoTour((v) => {
+                showToast(!v ? '夜间巡游已开启（每 25 秒切换场景）' : '已停止夜间巡游');
+                return !v;
+              });
+            }}
+            onEnterWallpaper={() => {
+              setWallpaperMode(true);
+              showToast('已进入壁纸隐身模式（按 H 恢复界面）');
+            }}
+          />
 
-      {/* Bottom-right minimal floating control bar */}
-      <ControlBar
-        scene={activeScene}
-        values={activeValues}
-        muted={muted}
-        canvasTheme={canvasTheme}
-        onChangeValue={handleChangeValue}
-        onTriggerAction={handleTriggerAction}
-        onToggleMute={handleToggleMute}
-        onReset={handleReset}
-        onCapture={handleCapture}
-      />
+          <ControlBar
+            scene={activeScene}
+            values={activeValues}
+            muted={muted}
+            canvasTheme={canvasTheme}
+            onChangeValue={handleChangeValue}
+            onTriggerAction={handleTriggerAction}
+            onToggleMute={handleToggleMute}
+            onReset={handleReset}
+            onCapture={handleCapture}
+            onCapturePostcard={handleCapturePostcard}
+            onShareLink={handleShareLink}
+          />
 
-      {/* Full overview grid modal */}
-      <OverviewModal
-        open={overviewOpen}
-        activeSceneId={activeScene.id}
-        canvasTheme={canvasTheme}
-        onClose={() => setOverviewOpen(false)}
-        onSelectScene={handleSelectScene}
-      />
+          <OverviewModal
+            open={overviewOpen}
+            activeSceneId={activeScene.id}
+            canvasTheme={canvasTheme}
+            onClose={() => setOverviewOpen(false)}
+            onSelectScene={handleSelectScene}
+          />
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setWallpaperMode(false)}
+          title="恢复界面 (H)"
+          aria-label="恢复界面"
+          className="fixed right-4 bottom-4 z-40 flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 text-[11px] text-zinc-200 opacity-15 backdrop-blur-md transition duration-200 hover:opacity-100"
+        >
+          <Eye className="h-3.5 w-3.5" />
+          恢复界面
+        </button>
+      )}
+
+      {/* Subtle top-center notification toast */}
+      {toast && (
+        <div
+          className={`pointer-events-none fixed top-4 left-1/2 z-50 -translate-x-1/2 rounded-full border px-4 py-1.5 text-[11.5px] shadow-lg backdrop-blur-xl transition ${
+            isLight
+              ? 'border-stone-900/15 bg-[#f7f3ea]/92 text-stone-900'
+              : 'border-white/12 bg-[#141312]/88 text-zinc-100'
+          }`}
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

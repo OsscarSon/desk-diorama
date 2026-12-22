@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createNoise2D } from 'simplex-noise';
@@ -11,9 +11,16 @@ import {
   createSignTexture,
   createWoodTexture,
   disposeThreeScene,
+  getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import {
+  createMiniOrangeCat,
+  getCatHostScene,
+  sendCatHome,
+  subscribeCatHost,
+} from '../../utils/wanderingCat';
 
 type LightingMode = 'day' | 'dusk' | 'night';
 type TrackLoop = 'outer' | 'inner';
@@ -769,19 +776,52 @@ function createStonePortal(stoneMat: THREE.Material, darkMat: THREE.Material): T
   return portal;
 }
 
+function resolveTrainLighting(raw: LightingMode, globalRealTime?: boolean): LightingMode {
+  if (!globalRealTime) return raw;
+  const slot = getRealTimeLightingSlot();
+  if (slot === 'dusk') return 'dusk';
+  if (slot === 'night') return 'night';
+  return 'day';
+}
+
 const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
-  ({ values, paused, muted, onCanvasThemeChange }, ref) => {
+  ({ values, paused, muted, globalRealTime, onCanvasThemeChange }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
     const settingsRef = useRef<TrainSettings>({
-      lighting: (values.lighting as LightingMode) ?? 'dusk',
+      lighting: resolveTrainLighting((values.lighting as LightingMode) ?? 'dusk', globalRealTime),
       trackLoop: (values.trackLoop as TrackLoop) ?? 'outer',
       trainSpeed: typeof values.trainSpeed === 'number' ? values.trainSpeed : 1.0,
     });
     const pausedRef = useRef<boolean>(paused);
     const mutedRef = useRef<boolean>(muted);
     const soundRef = useRef<DioramaSound | null>(null);
+    const [catToast, setCatToast] = useState<string | null>(null);
+    const toastTimerRef = useRef<number | null>(null);
+    const mountedRef = useRef<boolean>(true);
+
+    const showCatToast = (msg: string) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (mountedRef.current) setCatToast(msg);
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        if (mountedRef.current) setCatToast(null);
+      }, 3200);
+    };
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+      };
+    }, []);
 
     const triggerActionFnRef = useRef<((key: string) => void) | null>(null);
     const resetFnRef = useRef<(() => void) | null>(null);
@@ -795,7 +835,10 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
     }, [onCanvasThemeChange]);
 
     useEffect(() => {
-      const nextLighting = (values.lighting as LightingMode) || 'dusk';
+      const nextLighting = resolveTrainLighting(
+        (values.lighting as LightingMode) || 'dusk',
+        globalRealTime
+      );
       const nextLoop = (values.trackLoop as TrackLoop) || 'outer';
       const nextSpeed = typeof values.trainSpeed === 'number' ? values.trainSpeed : 1.0;
 
@@ -814,7 +857,7 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       if (prevLoop !== nextLoop) {
         applySwitchFnRef.current?.(nextLoop, false);
       }
-    }, [values.lighting, values.trackLoop, values.trainSpeed]);
+    }, [values.lighting, values.trackLoop, values.trainSpeed, globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -1501,6 +1544,14 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       const stationLight = new THREE.PointLight(0xffb85c, 1.8, 3.8);
       stationLight.position.set(-0.68, 0.92, -0.18);
       stationGroup.add(lampPost, lampBulb, stationLight);
+
+      // Visiting wandering orange tabby cat waiting patiently on the 山谷小站 platform
+      const wanderingCat = createMiniOrangeCat(0.9);
+      wanderingCat.group.position.set(0.38, 0.14, -0.14);
+      wanderingCat.group.rotation.y = 0.35;
+      wanderingCat.group.visible = getCatHostScene() === 'forest-train';
+      stationGroup.add(wanderingCat.group);
+
       dioramaRoot.add(stationGroup);
 
       // ---- 8. Cozy Log Cabin in Central Alpine Meadow ----
@@ -1924,6 +1975,17 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
 
+        const hitsCat = wanderingCat.group.visible
+          ? raycaster.intersectObject(wanderingCat.group, true)
+          : [];
+        if (hitsCat.length > 0) {
+          wanderingCat.triggerHappy();
+          sound.playCatMeow();
+          sendCatHome();
+          showCatToast('小橘猫伸了个懒腰，溜回南洋茶室了');
+          return;
+        }
+
         const hitsSwitch = raycaster.intersectObject(switchHitMesh, false);
         if (hitsSwitch.length > 0) {
           applySwitch(targetLoop === 'outer' ? 'inner' : 'outer', true);
@@ -1938,6 +2000,11 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
 
       canvas.addEventListener('pointerdown', onPointerDown);
       canvas.addEventListener('pointerup', onPointerUp);
+
+      const unsubscribeCat = subscribeCatHost((host) => {
+        wanderingCat.group.visible = host === 'forest-train';
+        if (pausedRef.current) renderFrame();
+      });
 
       // Animation loop (stops cleanly when paused)
       let rafId = 0;
@@ -1962,6 +2029,9 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
 
         controls.update();
         waterUniforms.uTime.value = elapsed;
+        if (wanderingCat.group.visible) {
+          wanderingCat.update(dt, elapsed);
+        }
 
         // Smooth switch lever & rail point blade motion
         leverCurRot = THREE.MathUtils.lerp(leverCurRot, leverTargetRot, Math.min(1, dt * 10));
@@ -2137,6 +2207,7 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
 
       return () => {
         isDisposed = true;
+        unsubscribeCat();
         stopLoop();
         ro.disconnect();
         canvas.removeEventListener('pointerdown', onPointerDown);
@@ -2158,6 +2229,11 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
+        {catToast && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/20 bg-black/60 px-3.5 py-1.5 text-xs tracking-wide text-amber-100/95 shadow-lg backdrop-blur-md">
+            {catToast}
+          </div>
+        )}
       </div>
     );
   }

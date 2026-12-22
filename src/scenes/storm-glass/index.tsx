@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
@@ -20,6 +20,19 @@ interface StormGlassSettings {
   weather: WeatherState;
   temperature: number;
   backlight: BacklightMode;
+}
+
+function mapWmoToStormGlass(code: number, tempC: number): { weather: WeatherState; label: string } {
+  if (tempC <= 2 || code === 56 || code === 57 || code === 66 || code === 67 || code === 71 || code === 73 || code === 75 || code === 77 || code === 85 || code === 86) {
+    return { weather: 'frost', label: '霜冻结晶' };
+  }
+  if ((code >= 51 && code <= 65) || (code >= 80 && code <= 82) || code >= 95) {
+    return { weather: 'storm', label: '风雨羽晶' };
+  }
+  if (code === 2 || code === 3 || code === 45 || code === 48) {
+    return { weather: 'cloudy', label: '多云星雪' };
+  }
+  return { weather: 'clear', label: '晴空澄澈' };
 }
 
 interface CrystalLayerData {
@@ -281,11 +294,115 @@ const StormGlassScene = forwardRef<SceneHandle, SceneProps>(
     const mutedRef = useRef<boolean>(muted);
     const soundRef = useRef<DioramaSound | null>(null);
 
+    const [liveStatus, setLiveStatus] = useState<string | null>(null);
+    const liveStatusTimerRef = useRef<number | null>(null);
+    const weatherAbortRef = useRef<AbortController | null>(null);
+    const mountedRef = useRef<boolean>(true);
     const triggerActionFnRef = useRef<((key: string) => void) | null>(null);
     const resetFnRef = useRef<(() => void) | null>(null);
     const captureFnRef = useRef<(() => string | null) | null>(null);
     const setPausedFnRef = useRef<((next: boolean) => void) | null>(null);
     const applyBacklightFnRef = useRef<((mode: BacklightMode) => void) | null>(null);
+    const renderOnceFnRef = useRef<(() => void) | null>(null);
+    const injectShakeFnRef = useRef<((strength?: number, dirX?: number) => void) | null>(null);
+
+    const scheduleStatusClear = (delayMs: number) => {
+      if (liveStatusTimerRef.current !== null) {
+        window.clearTimeout(liveStatusTimerRef.current);
+      }
+      liveStatusTimerRef.current = window.setTimeout(() => {
+        liveStatusTimerRef.current = null;
+        if (mountedRef.current) setLiveStatus(null);
+      }, delayMs);
+    };
+
+    const syncLiveWeather = async () => {
+      weatherAbortRef.current?.abort();
+      const controller = new AbortController();
+      weatherAbortRef.current = controller;
+      if (liveStatusTimerRef.current !== null) {
+        window.clearTimeout(liveStatusTimerRef.current);
+        liveStatusTimerRef.current = null;
+      }
+      if (mountedRef.current) setLiveStatus('正在定位实时气象…');
+
+      const coords = await new Promise<{ lat: number; lon: number }>((resolve) => {
+        const fallback = { lat: 3.139, lon: 101.687 };
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          resolve(fallback);
+          return;
+        }
+        let settled = false;
+        const finish = (pos: { lat: number; lon: number }) => {
+          if (settled) return;
+          settled = true;
+          resolve(pos);
+        };
+        const timer = window.setTimeout(() => finish(fallback), 4100);
+        try {
+          navigator.geolocation.getCurrentPosition(
+            (p) => {
+              window.clearTimeout(timer);
+              finish({ lat: p.coords.latitude, lon: p.coords.longitude });
+            },
+            () => {
+              window.clearTimeout(timer);
+              finish(fallback);
+            },
+            { timeout: 4000, maximumAge: 60000 }
+          );
+        } catch {
+          window.clearTimeout(timer);
+          finish(fallback);
+        }
+      });
+
+      if (controller.signal.aborted || !mountedRef.current) return;
+
+      try {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat.toFixed(3)}&longitude=${coords.lon.toFixed(3)}&current=temperature_2m,weather_code`;
+        const resp = await fetch(url, { signal: controller.signal });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = (await resp.json()) as {
+          current?: { temperature_2m?: number; weather_code?: number };
+        };
+        const tempRaw = data.current?.temperature_2m;
+        const codeRaw = data.current?.weather_code;
+        if (typeof tempRaw !== 'number' || typeof codeRaw !== 'number') {
+          throw new Error('Invalid weather payload');
+        }
+        if (controller.signal.aborted || !mountedRef.current) return;
+
+        const tempRounded = Math.round(tempRaw);
+        const mapped = mapWmoToStormGlass(codeRaw, tempRaw);
+        settingsRef.current = {
+          ...settingsRef.current,
+          weather: mapped.weather,
+          temperature: tempRounded,
+        };
+        injectShakeFnRef.current?.(0.55, 1);
+        renderOnceFnRef.current?.();
+        setLiveStatus(`实时气象 · ${tempRounded}°C · ${mapped.label}`);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!mountedRef.current) return;
+        setLiveStatus('实时气象暂不可用（离线或请求受限）');
+        scheduleStatusClear(4200);
+      }
+    };
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        weatherAbortRef.current?.abort();
+        weatherAbortRef.current = null;
+        if (liveStatusTimerRef.current !== null) {
+          window.clearTimeout(liveStatusTimerRef.current);
+          liveStatusTimerRef.current = null;
+        }
+      };
+    }, []);
 
     useEffect(() => {
       onCanvasThemeChange?.('dark');
@@ -328,7 +445,13 @@ const StormGlassScene = forwardRef<SceneHandle, SceneProps>(
         soundRef.current?.setMuted(next);
       },
       captureFrame: () => captureFnRef.current?.() ?? null,
-      triggerAction: (key: string) => triggerActionFnRef.current?.(key),
+      triggerAction: (key: string) => {
+        if (key === 'syncLiveWeather') {
+          void syncLiveWeather();
+          return;
+        }
+        triggerActionFnRef.current?.(key);
+      },
     }));
 
     useEffect(() => {
@@ -1074,6 +1197,12 @@ const StormGlassScene = forwardRef<SceneHandle, SceneProps>(
           injectShake(1.0, rand() > 0.5 ? 1 : -1);
         }
       };
+      injectShakeFnRef.current = (strength = 0.55, dirX = 1) => {
+        injectShake(strength, dirX);
+      };
+      renderOnceFnRef.current = () => {
+        if (pausedRef.current) renderFrame();
+      };
 
       resetFnRef.current = () => {
         camera.position.copy(defaultCamPos);
@@ -1127,6 +1256,8 @@ const StormGlassScene = forwardRef<SceneHandle, SceneProps>(
         soundRef.current = null;
         applyBacklightFnRef.current = null;
         triggerActionFnRef.current = null;
+        injectShakeFnRef.current = null;
+        renderOnceFnRef.current = null;
         resetFnRef.current = null;
         captureFnRef.current = null;
         setPausedFnRef.current = null;
@@ -1137,6 +1268,11 @@ const StormGlassScene = forwardRef<SceneHandle, SceneProps>(
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
+        {liveStatus && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-black/55 px-3.5 py-1.5 text-xs tracking-wide text-slate-100/90 shadow-lg backdrop-blur-md">
+            {liveStatus}
+          </div>
+        )}
       </div>
     );
   }

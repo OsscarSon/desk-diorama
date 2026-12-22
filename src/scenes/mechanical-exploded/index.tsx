@@ -11,6 +11,7 @@ import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
   captureRendererFrame,
   createDioramaRenderer,
+  createSoftStudioEnv,
   disposeThreeScene,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
@@ -23,6 +24,18 @@ interface PartMeta {
 }
 
 type DriveMode = 'smooth' | 'high-beat';
+type BlastPhase = 'intact' | 'fuse' | 'blasted' | 'reassembling';
+
+interface BlastBodyState {
+  obj: THREE.Object3D;
+  dir: THREE.Vector3;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  angVel: THREE.Vector3;
+  phaseOffset: number;
+  impulse: number;
+}
 
 const PART_META: Record<string, PartMeta> = {
   mainplate: {
@@ -115,52 +128,6 @@ const POS_PALLET = {
 
 const DEFAULT_CAM_POS = new THREE.Vector3(3.15, 6.15, 6.85);
 const DEFAULT_CAM_TARGET = new THREE.Vector3(0, 0.45, -0.2);
-
-function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, '#4d4f58');
-  grad.addColorStop(0.28, '#2b2d34');
-  grad.addColorStop(0.55, '#1b1c20');
-  grad.addColorStop(1, '#101114');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 256);
-
-  // Soft studio softboxes for crisp brushed-metal reflections
-  const softboxes: Array<[number, number, number, number, string]> = [
-    [130, 54, 150, 42, 'rgba(255, 248, 232, 0.92)'],
-    [390, 62, 120, 36, 'rgba(218, 232, 255, 0.72)'],
-    [256, 128, 260, 20, 'rgba(240, 218, 178, 0.25)'],
-    [82, 170, 95, 28, 'rgba(180, 198, 230, 0.35)'],
-  ];
-  for (const [cx, cy, rw, rh, color] of softboxes) {
-    const rad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rw * 0.6);
-    rad.addColorStop(0, color);
-    rad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1, rh / rw);
-    ctx.fillStyle = rad;
-    ctx.beginPath();
-    ctx.arc(0, 0, rw * 0.6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  const equirect = new THREE.CanvasTexture(canvas);
-  equirect.mapping = THREE.EquirectangularReflectionMapping;
-  equirect.colorSpace = THREE.SRGBColorSpace;
-
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envRT = pmrem.fromEquirectangular(equirect);
-  equirect.dispose();
-  pmrem.dispose();
-  return envRT.texture;
-}
 
 function createStudioBackdropTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -514,6 +481,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
     const [hoveredName, setHoveredName] = useState<string | null>(null);
     const [powerReserveUi, setPowerReserveUi] = useState(78);
     const [crownActive, setCrownActive] = useState(false);
+    const [blastPhaseUi, setBlastPhaseUi] = useState<BlastPhase>('intact');
 
     const stateRef = useRef({
       explodeTarget:
@@ -535,6 +503,8 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
 
     const resetFnRef = useRef<(() => void) | null>(null);
     const captureFnRef = useRef<(() => string | null) | null>(null);
+    const detonateFnRef = useRef<(() => void) | null>(null);
+    const reassembleFnRef = useRef<(() => void) | null>(null);
     const soundRef = useRef<DioramaSound | null>(null);
     const kickLoopRef = useRef<(() => void) | null>(null);
 
@@ -582,6 +552,11 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         soundRef.current?.setMuted(m);
       },
       captureFrame: () => captureFnRef.current?.() ?? null,
+      triggerAction: (key: string) => {
+        if (key === 'detonate') {
+          detonateFnRef.current?.();
+        }
+      },
     }));
 
     useEffect(() => {
@@ -602,7 +577,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       const scene = new THREE.Scene();
       const backdropTex = createStudioBackdropTexture();
       scene.background = backdropTex;
-      const envTex = createStudioEnvironment(renderer);
+      const envTex = createSoftStudioEnv(renderer, 'studio');
       scene.environment = envTex;
 
       const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 80);
@@ -1362,6 +1337,334 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       const guideLines = new THREE.LineSegments(guideGeo, guideLineMat);
       root.add(guideLines);
 
+      // === Stress-Relief "Plant Bomb & Blast Apart" FX ===
+      const fuseChargeGroup = new THREE.Group();
+      fuseChargeGroup.visible = false;
+      const fuseCapMat = new THREE.MeshStandardMaterial({
+        color: '#c99b42',
+        metalness: 0.9,
+        roughness: 0.25,
+      });
+      const fuseGlowMat = new THREE.MeshStandardMaterial({
+        color: '#ffdf8c',
+        emissive: '#ff6f1a',
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+        metalness: 0.1,
+      });
+      const fuseBody = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.28, 0.26, 20),
+        fuseCapMat
+      );
+      fuseBody.castShadow = true;
+      fuseChargeGroup.add(fuseBody);
+      const fuseCollar = new THREE.Mesh(
+        new THREE.TorusGeometry(0.26, 0.036, 10, 24),
+        goldMat
+      );
+      fuseCollar.rotation.x = Math.PI / 2;
+      fuseCollar.position.y = -0.08;
+      fuseChargeGroup.add(fuseCollar);
+      const fuseCore = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16, 0.16, 0.06, 16),
+        fuseGlowMat
+      );
+      fuseCore.position.y = 0.135;
+      fuseChargeGroup.add(fuseCore);
+      const fuseWickCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.15, 0),
+        new THREE.Vector3(0.05, 0.3, 0.03),
+        new THREE.Vector3(0.16, 0.42, -0.04),
+      ]);
+      const fuseWick = new THREE.Mesh(
+        new THREE.TubeGeometry(fuseWickCurve, 12, 0.022, 6, false),
+        darkSteelMat
+      );
+      fuseChargeGroup.add(fuseWick);
+      const fuseSparkMat = new THREE.MeshBasicMaterial({ color: '#fff3a8' });
+      const fuseSparkTip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.065, 10, 8),
+        fuseSparkMat
+      );
+      fuseSparkTip.position.set(0.16, 0.42, -0.04);
+      fuseChargeGroup.add(fuseSparkTip);
+      const fuseLight = new THREE.PointLight('#ff8f32', 0, 7, 1.5);
+      fuseLight.position.set(0, 0.38, 0);
+      fuseChargeGroup.add(fuseLight);
+      scene.add(fuseChargeGroup);
+
+      // Golden translucent shockwave ring + secondary outer echo ring
+      const shockMat = new THREE.MeshBasicMaterial({
+        color: '#ffd982',
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shockRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.72, 1.0, 64),
+        shockMat
+      );
+      shockRing.rotation.x = -Math.PI / 2;
+      shockRing.position.set(0, 0.55, 0);
+      shockRing.visible = false;
+      scene.add(shockRing);
+
+      const shockEchoMat = new THREE.MeshBasicMaterial({
+        color: '#fff1c2',
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shockEcho = new THREE.Mesh(
+        new THREE.TorusGeometry(0.95, 0.045, 10, 64),
+        shockEchoMat
+      );
+      shockEcho.rotation.x = Math.PI / 2;
+      shockEcho.position.set(0, 0.55, 0);
+      shockEcho.visible = false;
+      scene.add(shockEcho);
+
+      // 60 glowing spark particles
+      const SPARK_COUNT = 60;
+      const sparkPositions = new Float32Array(SPARK_COUNT * 3);
+      const sparkColors = new Float32Array(SPARK_COUNT * 3);
+      const sparkVels: THREE.Vector3[] = [];
+      const sparkCanvas = document.createElement('canvas');
+      sparkCanvas.width = 32;
+      sparkCanvas.height = 32;
+      const sctx = sparkCanvas.getContext('2d')!;
+      const sgrad = sctx.createRadialGradient(16, 16, 1, 16, 16, 15);
+      sgrad.addColorStop(0, 'rgba(255,255,240,1)');
+      sgrad.addColorStop(0.35, 'rgba(255,212,115,0.92)');
+      sgrad.addColorStop(1, 'rgba(255,140,35,0)');
+      sctx.fillStyle = sgrad;
+      sctx.fillRect(0, 0, 32, 32);
+      const sparkSpriteTex = new THREE.CanvasTexture(sparkCanvas);
+      sparkSpriteTex.colorSpace = THREE.SRGBColorSpace;
+      for (let i = 0; i < SPARK_COUNT; i++) {
+        sparkVels.push(new THREE.Vector3());
+        const mix = (i % 7) / 6;
+        sparkColors[i * 3] = 1.0;
+        sparkColors[i * 3 + 1] = 0.72 + mix * 0.25;
+        sparkColors[i * 3 + 2] = 0.25 + mix * 0.45;
+      }
+      const sparkGeo = new THREE.BufferGeometry();
+      const sparkPosAttr = new THREE.BufferAttribute(sparkPositions, 3);
+      sparkGeo.setAttribute('position', sparkPosAttr);
+      sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkColors, 3));
+      const sparkMat = new THREE.PointsMaterial({
+        size: 0.26,
+        map: sparkSpriteTex,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        sizeAttenuation: true,
+      });
+      const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
+      sparkPoints.visible = false;
+      sparkPoints.frustumCulled = false;
+      scene.add(sparkPoints);
+
+      // Blast body states for all 10 precision assemblies
+      const makeBlastBody = (
+        obj: THREE.Object3D,
+        dx: number,
+        dy: number,
+        dz: number,
+        impulse: number,
+        phaseOffset: number
+      ): BlastBodyState => {
+        const dir = new THREE.Vector3(dx, dy, dz).normalize();
+        return {
+          obj,
+          dir,
+          pos: new THREE.Vector3(),
+          vel: new THREE.Vector3(),
+          rot: new THREE.Euler(),
+          angVel: new THREE.Vector3(),
+          phaseOffset,
+          impulse,
+        };
+      };
+
+      const blastBodies: Record<string, BlastBodyState> = {
+        mainplate: makeBlastBody(mainplateGroup, 0.08, -1.0, 0.14, 5.2, 0.2),
+        barrel: makeBlastBody(barrelGroup, POS_BARREL.x, 0.55, POS_BARREL.z, 6.8, 1.1),
+        center: makeBlastBody(centerGroup, -0.35, 0.85, 0.55, 5.6, 2.0),
+        third: makeBlastBody(thirdGroup, POS_THIRD.x, 0.72, POS_THIRD.z, 7.2, 2.8),
+        fourth: makeBlastBody(fourthGroup, POS_FOURTH.x, 1.15, POS_FOURTH.z, 7.8, 3.6),
+        escape: makeBlastBody(escapeGroup, POS_ESCAPE.x, 1.35, POS_ESCAPE.z, 8.2, 4.3),
+        pallet: makeBlastBody(palletGroup, POS_PALLET.x, 1.5, POS_PALLET.z, 8.0, 5.0),
+        balance: makeBlastBody(balanceGroup, POS_BALANCE.x, 1.35, POS_BALANCE.z, 7.4, 5.7),
+        hands: makeBlastBody(handsGroup, 0.25, 1.85, 0.35, 7.6, 0.8),
+        bridge: makeBlastBody(bridgeGroup, -0.22, 2.15, -0.25, 8.4, 1.6),
+      };
+      const blastBodyList = Object.values(blastBodies);
+
+      let blastPhase: BlastPhase = 'intact';
+      let fuseTimer = 0;
+      let blastTime = 0;
+      let shockTimer = 0;
+      let sparkTimer = 0;
+      let shakeTimer = 0;
+      const lastShakeOffset = new THREE.Vector3();
+      const FUSE_DURATION = 0.45;
+      const SHOCK_DURATION = 0.75;
+      const SPARK_DURATION = 1.9;
+      const SHAKE_DURATION = 0.36;
+
+      const clearShakeFromCamera = () => {
+        if (lastShakeOffset.lengthSq() > 0) {
+          camera.position.sub(lastShakeOffset);
+          lastShakeOffset.set(0, 0, 0);
+        }
+      };
+
+      const setPhase = (next: BlastPhase) => {
+        blastPhase = next;
+        setBlastPhaseUi(next);
+      };
+
+      const applyBlastToGroups = (
+        escapeBaseY: number,
+        trainBaseAngles: {
+          barrel: number;
+          center: number;
+          third: number;
+          fourth: number;
+          escape: number;
+          pallet: number;
+        }
+      ) => {
+        const bMain = blastBodies.mainplate;
+        mainplateGroup.position.set(bMain.pos.x, bMain.pos.y - currentExplode * 0.48, bMain.pos.z);
+        mainplateGroup.rotation.set(bMain.rot.x, bMain.rot.y, bMain.rot.z);
+
+        const bBarrel = blastBodies.barrel;
+        barrelGroup.position.set(POS_BARREL.x + bBarrel.pos.x, 0.28 + currentExplode * 0.54 + bBarrel.pos.y, POS_BARREL.z + bBarrel.pos.z);
+        barrelGroup.rotation.set(bBarrel.rot.x, trainBaseAngles.barrel + bBarrel.rot.y, bBarrel.rot.z);
+
+        const bCenter = blastBodies.center;
+        centerGroup.position.set(POS_CENTER.x + bCenter.pos.x, 0.28 + currentExplode * 1.18 + bCenter.pos.y, POS_CENTER.z + bCenter.pos.z);
+        centerGroup.rotation.set(bCenter.rot.x, trainBaseAngles.center + bCenter.rot.y, bCenter.rot.z);
+
+        const bThird = blastBodies.third;
+        thirdGroup.position.set(POS_THIRD.x + bThird.pos.x, 0.28 + currentExplode * 0.84 + bThird.pos.y, POS_THIRD.z + bThird.pos.z);
+        thirdGroup.rotation.set(bThird.rot.x, trainBaseAngles.third + bThird.rot.y, bThird.rot.z);
+
+        const bFourth = blastBodies.fourth;
+        fourthGroup.position.set(POS_FOURTH.x + bFourth.pos.x, 0.28 + currentExplode * 1.54 + bFourth.pos.y, POS_FOURTH.z + bFourth.pos.z);
+        fourthGroup.rotation.set(bFourth.rot.x, trainBaseAngles.fourth + bFourth.rot.y, bFourth.rot.z);
+
+        const bEscape = blastBodies.escape;
+        escapeGroup.position.set(POS_ESCAPE.x + bEscape.pos.x, escapeBaseY + bEscape.pos.y, POS_ESCAPE.z + bEscape.pos.z);
+        escapeGroup.rotation.set(bEscape.rot.x, trainBaseAngles.escape + bEscape.rot.y, bEscape.rot.z);
+
+        const bPallet = blastBodies.pallet;
+        palletGroup.position.set(POS_PALLET.x + bPallet.pos.x, 0.28 + currentExplode * 2.12 + bPallet.pos.y, POS_PALLET.z + bPallet.pos.z);
+        palletGroup.rotation.set(bPallet.rot.x, trainBaseAngles.pallet + bPallet.rot.y, bPallet.rot.z);
+
+        const bBalance = blastBodies.balance;
+        balanceGroup.position.set(POS_BALANCE.x + bBalance.pos.x, 0.5 + currentExplode * 2.48 + bBalance.pos.y, POS_BALANCE.z + bBalance.pos.z);
+        balanceGroup.rotation.set(bBalance.rot.x, bBalance.rot.y, bBalance.rot.z);
+
+        const bHands = blastBodies.hands;
+        handsGroup.position.set(POS_CENTER.x + bHands.pos.x, 0.72 + currentExplode * 2.86 + bHands.pos.y, POS_CENTER.z + bHands.pos.z);
+        handsGroup.rotation.set(bHands.rot.x, bHands.rot.y, bHands.rot.z);
+
+        const bBridge = blastBodies.bridge;
+        bridgeGroup.position.set(bBridge.pos.x, 0.62 + currentExplode * 3.28 + bBridge.pos.y, bBridge.pos.z);
+        bridgeGroup.rotation.set(bBridge.rot.x, bBridge.rot.y, bBridge.rot.z);
+      };
+
+      const triggerExplosionBurst = () => {
+        setPhase('blasted');
+        blastTime = 0;
+        shockTimer = SHOCK_DURATION;
+        sparkTimer = SPARK_DURATION;
+        shakeTimer = SHAKE_DURATION;
+        fuseChargeGroup.visible = false;
+        fuseLight.intensity = 0;
+        if (!stateRef.current.muted) {
+          sound.playExplosion();
+        }
+
+        // Launch radial shockwave rings
+        shockRing.visible = true;
+        shockRing.scale.setScalar(0.2);
+        shockMat.opacity = 0.85;
+        shockEcho.visible = true;
+        shockEcho.scale.setScalar(0.18);
+        shockEchoMat.opacity = 0.92;
+
+        // Burst 60 sparks outward
+        sparkPoints.visible = true;
+        sparkMat.opacity = 1;
+        for (let i = 0; i < SPARK_COUNT; i++) {
+          const theta = (i / SPARK_COUNT) * Math.PI * 2 + Math.sin(i * 12.7) * 0.35;
+          const elev = 0.15 + ((i * 37) % 100) / 100 * 1.15 - 0.35;
+          const spd = 2.8 + ((i * 53) % 100) / 100 * 5.6;
+          sparkPositions[i * 3] = Math.cos(theta) * 0.15;
+          sparkPositions[i * 3 + 1] = 0.52;
+          sparkPositions[i * 3 + 2] = Math.sin(theta) * 0.15;
+          sparkVels[i].set(
+            Math.cos(theta) * spd,
+            elev * spd * 0.85 + 0.8,
+            Math.sin(theta) * spd
+          );
+        }
+        sparkPosAttr.needsUpdate = true;
+
+        // Apply crisp outward radial impulse & gentle tumble velocity to every assembly
+        blastBodyList.forEach((b, idx) => {
+          b.vel.copy(b.dir).multiplyScalar(b.impulse);
+          const sign = idx % 2 === 0 ? 1 : -1;
+          b.angVel.set(
+            sign * (1.2 + (idx % 3) * 0.45),
+            (idx % 2 === 0 ? -1 : 1) * (1.5 + (idx % 4) * 0.32),
+            sign * (0.9 + ((idx + 1) % 3) * 0.4)
+          );
+        });
+      };
+
+      const startReassemble = (instantIfPaused = false) => {
+        fuseChargeGroup.visible = false;
+        fuseLight.intensity = 0;
+        if (instantIfPaused && stateRef.current.paused) {
+          for (const b of blastBodyList) {
+            b.pos.set(0, 0, 0);
+            b.vel.set(0, 0, 0);
+            b.rot.set(0, 0, 0);
+            b.angVel.set(0, 0, 0);
+          }
+          shockRing.visible = false;
+          shockEcho.visible = false;
+          sparkPoints.visible = false;
+          clearShakeFromCamera();
+          setPhase('intact');
+          return;
+        }
+        if (!stateRef.current.muted) {
+          sound.playMagneticSnap();
+        }
+        setPhase('reassembling');
+      };
+
+      const cachedTrainAngles = {
+        barrel: 0,
+        center: 0,
+        third: 0,
+        fourth: 0,
+        escape: 0,
+        pallet: 0,
+      };
+
       // === Initial exact meshing offsets (in (x,-z) convention) ===
       const thetaBarrel0 = 0;
       const thetaCenter0 =
@@ -1375,7 +1678,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         trainAngle: number,
         syncHandsToClock: boolean
       ) => {
-        escapeGroup.rotation.y = escapeAngle;
+        cachedTrainAngles.escape = escapeAngle;
 
         // Fourth wheel meshes smoothly with continuous upstream train angle
         const phiEF = PHI_FOURTH_TO_ESCAPE + Math.PI;
@@ -1384,7 +1687,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           Math.PI +
           Math.PI / FOURTH_TEETH -
           (trainAngle - phiEF) * (ESCAPE_TEETH / FOURTH_TEETH);
-        fourthGroup.rotation.y = thetaFourth;
+        cachedTrainAngles.fourth = thetaFourth;
 
         // Third wheel meshes with fourth wheel
         const phiFT = PHI_THIRD_TO_FOURTH + Math.PI;
@@ -1393,7 +1696,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           Math.PI +
           Math.PI / THIRD_TEETH -
           (thetaFourth - phiFT) * (FOURTH_TEETH / THIRD_TEETH);
-        thirdGroup.rotation.y = thetaThird;
+        cachedTrainAngles.third = thetaThird;
 
         // Center wheel meshes with third wheel
         const phiTC = PHI_CENTER_TO_THIRD + Math.PI;
@@ -1402,7 +1705,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           Math.PI +
           Math.PI / CENTER_TEETH -
           (thetaThird - phiTC) * (THIRD_TEETH / CENTER_TEETH);
-        centerGroup.rotation.y = thetaCenter;
+        cachedTrainAngles.center = thetaCenter;
 
         // Barrel meshes with center wheel
         const thetaBarrel =
@@ -1410,7 +1713,13 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           Math.PI +
           Math.PI / BARREL_TEETH -
           (thetaCenter - PHI_CENTER_TO_BARREL) * (CENTER_TEETH / BARREL_TEETH);
-        barrelGroup.rotation.y = thetaBarrel;
+        cachedTrainAngles.barrel = thetaBarrel;
+
+        escapeGroup.rotation.y = escapeAngle + blastBodies.escape.rot.y;
+        fourthGroup.rotation.y = thetaFourth + blastBodies.fourth.rot.y;
+        thirdGroup.rotation.y = thetaThird + blastBodies.third.rot.y;
+        centerGroup.rotation.y = thetaCenter + blastBodies.center.rot.y;
+        barrelGroup.rotation.y = thetaBarrel + blastBodies.barrel.rot.y;
 
         if (syncHandsToClock) {
           const now = new Date();
@@ -1453,17 +1762,9 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       };
 
       const applyExplode = (e: number) => {
-        mainplateGroup.position.y = -e * 0.48;
-        barrelGroup.position.y = 0.28 + e * 0.54;
-        centerGroup.position.y = 0.28 + e * 1.18;
-        thirdGroup.position.y = 0.28 + e * 0.84;
-        fourthGroup.position.y = 0.28 + e * 1.54;
-        escapeGroup.position.y = 0.28 + e * 1.88;
-        palletGroup.position.y = 0.28 + e * 2.12;
-        balanceGroup.position.y = 0.5 + e * 2.48;
-        handsGroup.position.y = 0.72 + e * 2.86;
-        bridgeGroup.position.y = 0.62 + e * 3.28;
-        guideLineMat.opacity = Math.min(0.45, Math.max(0, (e - 0.04) * 0.65));
+        applyBlastToGroups(0.28 + e * 1.88, cachedTrainAngles);
+        const guideHide = blastPhase === 'intact' ? 1 : 0;
+        guideLineMat.opacity = Math.min(0.45, Math.max(0, (e - 0.04) * 0.65)) * guideHide;
       };
 
       applyGearAngles(0, 0, stateRef.current.realTime);
@@ -1506,7 +1807,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       };
 
       const onPointerDown = (ev: PointerEvent) => {
-        if (hitTestCrown(ev.clientX, ev.clientY)) {
+        if (blastPhase === 'intact' && hitTestCrown(ev.clientX, ev.clientY)) {
           draggingCrown = true;
           suppressNextClick = true;
           lastCrownY = ev.clientY;
@@ -1633,11 +1934,11 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       };
 
       const stepFrame = (dt: number) => {
+        clearShakeFromCamera();
         const { explodeTarget, driveMode, speed, realTime, cutawayBridge } = stateRef.current;
 
         // Smooth explode interpolation
         currentExplode += (explodeTarget - currentExplode) * Math.min(1, dt * 8);
-        applyExplode(currentExplode);
 
         // Smooth bridge cutaway translucency
         const bridgeTargetOp = cutawayBridge ? 0.28 : 1.0;
@@ -1649,7 +1950,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
 
         // Power reserve drains gently while running (unless realTime sync is active)
         let torqueFactor = 1.0;
-        if (speed > 0 && !realTime) {
+        if (speed > 0 && !realTime && blastPhase === 'intact') {
           if (stateRef.current.powerReserve > 0) {
             stateRef.current.powerReserve = Math.max(
               0,
@@ -1682,7 +1983,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
 
           if (beatIdx !== prevBeatIdx) {
             prevBeatIdx = beatIdx;
-            if (isHighBeat && !stateRef.current.muted) {
+            if (isHighBeat && !stateRef.current.muted && blastPhase === 'intact') {
               sound.playBrassTick(beatIdx % 2 === 0);
             }
           }
@@ -1701,7 +2002,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
             const t = Math.min(1, frac / 0.28);
             const eased = t * t * (3 - 2 * t);
             const forkAngle = (-forkSign + forkSign * 2 * eased) * 0.175;
-            palletGroup.rotation.y += (forkAngle - palletGroup.rotation.y) * Math.min(1, dt * 28);
+            cachedTrainAngles.pallet += (forkAngle - cachedTrainAngles.pallet) * Math.min(1, dt * 28);
 
             const pulsedEscape = -(beatIdx + eased) * HALF_TOOTH;
             displayedEscapeAngle +=
@@ -1709,7 +2010,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           } else {
             // Spring Drive mode: entire train & escape wheel glide seamlessly
             const gentleFork = Math.sin(stepAccum * Math.PI) * 0.12;
-            palletGroup.rotation.y += (gentleFork - palletGroup.rotation.y) * Math.min(1, dt * 14);
+            cachedTrainAngles.pallet += (gentleFork - cachedTrainAngles.pallet) * Math.min(1, dt * 14);
             displayedEscapeAngle +=
               (smoothTrainAngle - displayedEscapeAngle) * Math.min(1, dt * 16);
           }
@@ -1719,8 +2020,115 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           applyGearAngles(displayedEscapeAngle, -stepAccum * HALF_TOOTH, true);
         }
 
+        // === Blast & Fuse State Machine ===
+        if (blastPhase === 'fuse') {
+          fuseTimer += dt;
+          const u = Math.min(1, fuseTimer / FUSE_DURATION);
+          // Crisp drop-in onto movement center
+          const dropT = Math.min(1, fuseTimer / 0.13);
+          const easedDrop = 1 - Math.pow(1 - dropT, 3);
+          fuseChargeGroup.position.set(0, 1.95 * (1 - easedDrop) + 0.85 + currentExplode * 1.1, 0);
+          fuseChargeGroup.scale.setScalar(1 + u * 0.18);
+          const pulse = 0.5 + 0.5 * Math.sin(u * Math.PI * 10);
+          fuseGlowMat.emissiveIntensity = 1.8 + pulse * 4.5 + u * 2.0;
+          fuseSparkTip.scale.setScalar(0.8 + pulse * 1.45);
+          fuseLight.intensity = 2.0 + pulse * 4.5;
+          if (fuseTimer >= FUSE_DURATION) {
+            triggerExplosionBurst();
+          }
+        } else if (blastPhase === 'blasted') {
+          blastTime += dt;
+          const drag = Math.pow(0.032, dt);
+          const angDrag = Math.pow(0.18, dt);
+          for (const b of blastBodyList) {
+            b.pos.addScaledVector(b.vel, dt);
+            b.vel.multiplyScalar(drag);
+            // Gentle slow-motion zero-G bobbing drift after initial burst
+            const floatGain = Math.min(1, Math.max(0, (blastTime - 0.18) * 1.8));
+            b.pos.y += Math.sin(blastTime * 1.15 + b.phaseOffset) * 0.14 * dt * floatGain;
+            b.pos.x += Math.cos(blastTime * 0.8 + b.phaseOffset * 1.3) * 0.06 * dt * floatGain;
+
+            b.rot.x += b.angVel.x * dt;
+            b.rot.y += b.angVel.y * dt;
+            b.rot.z += b.angVel.z * dt;
+            b.angVel.multiplyScalar(angDrag);
+            // Keep very subtle tumble alive in zero-G
+            b.rot.x += Math.sin(blastTime * 0.7 + b.phaseOffset) * 0.09 * dt * floatGain;
+            b.rot.z += Math.cos(blastTime * 0.55 + b.phaseOffset) * 0.08 * dt * floatGain;
+          }
+        } else if (blastPhase === 'reassembling') {
+          const pull = Math.min(1, dt * 8.5);
+          let maxDist = 0;
+          let maxRot = 0;
+          for (const b of blastBodyList) {
+            b.pos.multiplyScalar(1 - pull);
+            b.vel.set(0, 0, 0);
+            b.rot.x *= 1 - pull;
+            b.rot.y *= 1 - pull;
+            b.rot.z *= 1 - pull;
+            b.angVel.set(0, 0, 0);
+            maxDist = Math.max(maxDist, b.pos.length());
+            maxRot = Math.max(maxRot, Math.abs(b.rot.x), Math.abs(b.rot.y), Math.abs(b.rot.z));
+          }
+          if (maxDist < 0.008 && maxRot < 0.008) {
+            for (const b of blastBodyList) {
+              b.pos.set(0, 0, 0);
+              b.rot.set(0, 0, 0);
+            }
+            setPhase('intact');
+          }
+        }
+
+        // Update golden shockwave rings
+        if (shockTimer > 0) {
+          shockTimer = Math.max(0, shockTimer - dt);
+          const p = 1 - shockTimer / SHOCK_DURATION;
+          const eased = 1 - Math.pow(1 - p, 3);
+          shockRing.scale.setScalar(0.35 + eased * 6.8);
+          shockMat.opacity = (1 - p) * (1 - p) * 0.85;
+          shockEcho.scale.setScalar(0.25 + eased * 5.2);
+          shockEchoMat.opacity = (1 - p) * 0.75;
+          if (shockTimer === 0) {
+            shockRing.visible = false;
+            shockEcho.visible = false;
+          }
+        }
+
+        // Update 60 glowing sparks
+        if (sparkTimer > 0) {
+          sparkTimer = Math.max(0, sparkTimer - dt);
+          const p = 1 - sparkTimer / SPARK_DURATION;
+          const sparkDrag = Math.pow(0.16, dt);
+          for (let i = 0; i < SPARK_COUNT; i++) {
+            sparkPositions[i * 3] += sparkVels[i].x * dt;
+            sparkPositions[i * 3 + 1] += sparkVels[i].y * dt;
+            sparkPositions[i * 3 + 2] += sparkVels[i].z * dt;
+            sparkVels[i].multiplyScalar(sparkDrag);
+            sparkVels[i].y -= 0.45 * dt;
+          }
+          sparkPosAttr.needsUpdate = true;
+          sparkMat.opacity = Math.max(0, 1 - p * p);
+          if (sparkTimer === 0) {
+            sparkPoints.visible = false;
+          }
+        }
+
+        applyExplode(currentExplode);
         updateHighlightEmissive();
         controls.update();
+
+        // Crisp brief micro-shake right after detonation (never drifts OrbitControls)
+        if (shakeTimer > 0) {
+          shakeTimer = Math.max(0, shakeTimer - dt);
+          const mag = Math.pow(shakeTimer / SHAKE_DURATION, 1.8) * 0.28;
+          lastShakeOffset.set(
+            Math.sin(shakeTimer * 78) * mag,
+            Math.cos(shakeTimer * 63) * mag * 0.8,
+            Math.sin(shakeTimer * 51) * mag * 0.6
+          );
+          camera.position.add(lastShakeOffset);
+        }
+
         renderer.render(scene, camera);
       };
 
@@ -1746,7 +2154,35 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         kickLoop();
       }
 
+      detonateFnRef.current = () => {
+        if (blastPhase === 'blasted') {
+          startReassemble(true);
+          if (stateRef.current.paused) stepFrame(0.016);
+          return;
+        }
+        if (blastPhase !== 'intact') return;
+        fuseTimer = 0;
+        fuseChargeGroup.visible = true;
+        fuseChargeGroup.position.set(0, 2.8, 0);
+        setPhase('fuse');
+        if (!stateRef.current.muted) {
+          sound.playBrassTick(true);
+        }
+        if (stateRef.current.paused) {
+          triggerExplosionBurst();
+          stepFrame(0.016);
+        }
+      };
+
+      reassembleFnRef.current = () => {
+        if (blastPhase === 'blasted' || blastPhase === 'fuse') {
+          startReassemble(true);
+          if (stateRef.current.paused) stepFrame(0.016);
+        }
+      };
+
       resetFnRef.current = () => {
+        clearShakeFromCamera();
         camera.position.copy(DEFAULT_CAM_POS);
         controls.target.copy(DEFAULT_CAM_TARGET);
         controls.update();
@@ -1754,6 +2190,9 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         lastReportedPower = 78;
         setPowerReserveUi(78);
         applyMainspringVisual(78);
+        if (blastPhase === 'blasted' || blastPhase === 'fuse') {
+          startReassemble(true);
+        }
         stepFrame(0.016);
       };
 
@@ -1783,6 +2222,13 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         rhodiumWheelMat.dispose();
         crownMat.dispose();
         bridgeMat.dispose();
+        fuseCapMat.dispose();
+        fuseGlowMat.dispose();
+        fuseSparkMat.dispose();
+        shockMat.dispose();
+        shockEchoMat.dispose();
+        sparkSpriteTex.dispose();
+        sparkMat.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);
@@ -1825,6 +2271,22 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           )}
 
           {/* Minimal brass power-reserve line widget */}
+          {blastPhaseUi === 'fuse' && (
+            <div className="rounded-full border border-amber-400/40 bg-amber-950/75 px-3.5 py-1.5 text-[11px] font-medium tracking-wide text-amber-200 backdrop-blur-md">
+              引信点燃 · 即将拆解
+            </div>
+          )}
+
+          {blastPhaseUi === 'blasted' && (
+            <button
+              type="button"
+              onClick={() => reassembleFnRef.current?.()}
+              className="pointer-events-auto rounded-full border border-amber-300/45 bg-amber-500/20 px-4 py-1.5 text-xs font-medium tracking-wide text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-200/70 hover:bg-amber-400/30 active:scale-95"
+            >
+              磁力吸合复原
+            </button>
+          )}
+
           <div className="flex items-center gap-2.5 rounded-full border border-amber-200/18 bg-neutral-950/60 px-3 py-1.5 backdrop-blur-md">
             <span className="text-[10px] tracking-wider text-neutral-400">
               动力

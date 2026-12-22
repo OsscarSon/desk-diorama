@@ -1,6 +1,6 @@
 # Credits & Open-Source Attributions
 
-This file tracks all third-party libraries, algorithm references, and visual inspirations used in **桌面微景观与视觉展馆 (`desk-diorama`)**.
+This file tracks all third-party libraries, algorithm references, APIs, and visual inspirations used in **桌面微景观与视觉展馆 (`desk-diorama`)**.
 
 ## Core Dependencies
 
@@ -14,6 +14,12 @@ This file tracks all third-party libraries, algorithm references, and visual ins
 | [Three.js](https://github.com/mrdoob/three.js) | MIT | Real-time 3D WebGL rendering, OrbitControls, procedural geometries & shaders |
 | [simplex-noise](https://github.com/jwagner/simplex-noise.js) | MIT | Procedural terrain & organic variation for meadow/diorama scenes |
 
+## Public Data APIs (Keyless, Zero Paid Backend)
+
+| Service | License / Terms | Purpose |
+| --- | --- | --- |
+| [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 (free non-commercial) | Optional real-time temperature & weather code lookup in `storm-glass` when clicking「同步实时天气」 |
+
 ## Algorithm & Visual Inspirations
 
 All scenes are implemented independently in TypeScript, Three.js, GLSL, and native Web Audio API.
@@ -26,3 +32,4 @@ All scenes are implemented independently in TypeScript, Three.js, GLSL, and nati
 | Tiny Glade (Pounce Light) | Design inspiration | Freeform mossy cobblestone ruins, arches, and peaceful meadow mood for `meadow-ruins`. |
 | Dorfromantik (Toukana Interactive) | Design inspiration | Relaxed hexagonal tile placement and color harmony for `hex-island`. |
 | Bartosz Ciechanowski interactive essays | Design inspiration | Clean exploded mechanical horology aesthetic and accurate gear ratios for `mechanical-exploded`. |
+| Rosensweig instability / Admiral FitzRoy Storm Glass | Scientific inspiration | Classic physics references for `ferrofluid`, `pendulum-wave`, and `storm-glass`. |

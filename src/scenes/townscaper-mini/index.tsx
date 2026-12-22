@@ -8,6 +8,7 @@ import {
   createGradientBackdropTexture,
   createGrainTexture,
   disposeThreeScene,
+  getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
@@ -94,35 +95,75 @@ function createSmokeTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function sanitizeSavedCells(parsed: unknown): SavedCell[] | null {
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const result: SavedCell[] = [];
+  const seen = new Set<string>();
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const x = rec.x;
+    const y = rec.y;
+    const z = rec.z;
+    const colorIndex = rec.colorIndex;
+    if (
+      typeof x !== 'number' || !Number.isInteger(x) || x < 0 || x >= GRID_SIZE ||
+      typeof y !== 'number' || !Number.isInteger(y) || y < 0 || y >= MAX_HEIGHT ||
+      typeof z !== 'number' || !Number.isInteger(z) || z < 0 || z >= GRID_SIZE ||
+      typeof colorIndex !== 'number' || !Number.isInteger(colorIndex) || colorIndex < 0
+    ) {
+      continue;
+    }
+    const k = cellKey(x, y, z);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    result.push({ x, y, z, colorIndex });
+  }
+  return result.length > 0 ? result : null;
+}
+
+function encodeCellsToUrlSafeBase64(list: SavedCell[]): string {
+  const json = JSON.stringify(list);
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function decodeCellsFromUrlSafeBase64(encoded: string): SavedCell[] | null {
+  try {
+    const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const padded = normalized + '='.repeat(padLen);
+    const binary = window.atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const parsed: unknown = JSON.parse(json);
+    return sanitizeSavedCells(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function resolveTimeOfDay(rawTime: TimeOfDay, globalRealTime?: boolean): TimeOfDay {
+  if (!globalRealTime) return rawTime;
+  const slot = getRealTimeLightingSlot();
+  if (slot === 'morning') return 'morning';
+  if (slot === 'day') return 'afternoon';
+  return 'dusk';
+}
+
 function loadSavedTown(): SavedCell[] | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    const result: SavedCell[] = [];
-    const seen = new Set<string>();
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      const x = rec.x;
-      const y = rec.y;
-      const z = rec.z;
-      const colorIndex = rec.colorIndex;
-      if (
-        typeof x !== 'number' || !Number.isInteger(x) || x < 0 || x >= GRID_SIZE ||
-        typeof y !== 'number' || !Number.isInteger(y) || y < 0 || y >= MAX_HEIGHT ||
-        typeof z !== 'number' || !Number.isInteger(z) || z < 0 || z >= GRID_SIZE ||
-        typeof colorIndex !== 'number' || !Number.isInteger(colorIndex) || colorIndex < 0
-      ) {
-        continue;
-      }
-      const k = cellKey(x, y, z);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      result.push({ x, y, z, colorIndex });
-    }
-    return result.length > 0 ? result : null;
+    return sanitizeSavedCells(parsed);
   } catch {
     return null;
   }
@@ -529,19 +570,23 @@ function generateProceduralTown(seed: number): Array<{ x: number; y: number; z: 
 }
 
 const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
-  ({ values, paused, muted, onCanvasThemeChange }, ref) => {
+  ({ values, paused, muted, globalRealTime, onCanvasThemeChange }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
     const colorModeRef = useRef<ColorMode>((values.colorMode as ColorMode) || 'mediterranean');
     const toolModeRef = useRef<ToolMode>((values.toolMode as ToolMode) || 'build');
-    const timeOfDayRef = useRef<TimeOfDay>((values.timeOfDay as TimeOfDay) || 'afternoon');
+    const timeOfDayRef = useRef<TimeOfDay>(
+      resolveTimeOfDay((values.timeOfDay as TimeOfDay) || 'afternoon', globalRealTime)
+    );
     const pausedRef = useRef<boolean>(paused);
     const mutedRef = useRef<boolean>(muted);
 
     const applyTimeRef = useRef<((mode: TimeOfDay) => void) | null>(null);
     const applyPaletteRef = useRef<((mode: ColorMode) => void) | null>(null);
     const generateTownRef = useRef<((starter?: boolean) => void) | null>(null);
+    const exportStateRef = useRef<(() => string | null) | null>(null);
+    const importStateRef = useRef<((encoded: string) => void) | null>(null);
     const resetCameraRef = useRef<(() => void) | null>(null);
     const setLoopPausedRef = useRef<((p: boolean) => void) | null>(null);
     const captureRef = useRef<(() => string | null) | null>(null);
@@ -558,12 +603,15 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         applyPaletteRef.current?.(nextColor);
       }
       toolModeRef.current = (values.toolMode as ToolMode) || 'build';
-      const nextTime = (values.timeOfDay as TimeOfDay) || 'afternoon';
+      const nextTime = resolveTimeOfDay(
+        (values.timeOfDay as TimeOfDay) || 'afternoon',
+        globalRealTime
+      );
       if (nextTime !== timeOfDayRef.current) {
         timeOfDayRef.current = nextTime;
         applyTimeRef.current?.(nextTime);
       }
-    }, [values.colorMode, values.toolMode, values.timeOfDay]);
+    }, [values.colorMode, values.toolMode, values.timeOfDay, globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -595,6 +643,8 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
           soundRef.current?.playPentatonicChime(Math.floor(Math.random() * 6));
         }
       },
+      exportState: () => exportStateRef.current?.() ?? null,
+      importState: (encoded: string) => importStateRef.current?.(encoded),
     }));
 
     useEffect(() => {
@@ -1430,6 +1480,38 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       applyPaletteRef.current = applyPalette;
       applyTimeRef.current = applyTimeOfDay;
       generateTownRef.current = loadTown;
+      exportStateRef.current = () => {
+        try {
+          const payload: SavedCell[] = [];
+          cells.forEach((cell) => {
+            payload.push({ x: cell.x, y: cell.y, z: cell.z, colorIndex: cell.colorIndex });
+          });
+          return encodeCellsToUrlSafeBase64(payload);
+        } catch {
+          return null;
+        }
+      };
+      importStateRef.current = (encoded: string) => {
+        const decoded = decodeCellsFromUrlSafeBase64(encoded);
+        if (!decoded) return;
+        cells.clear();
+        for (const item of decoded) {
+          cells.set(cellKey(item.x, item.y, item.z), {
+            x: item.x,
+            y: item.y,
+            z: item.z,
+            colorIndex: item.colorIndex,
+            placedAt: simTime,
+            springScale: pausedRef.current ? 1 : 0.12,
+            springVel: pausedRef.current ? 0 : 9.5,
+          });
+        }
+        rebuildTownMeshes();
+        saveTownToStorage();
+        if (pausedRef.current) {
+          renderer.render(scene, camera);
+        }
+      };
       resetCameraRef.current = () => {
         camera.position.copy(defaultCamPos);
         controls.target.copy(defaultTarget);
@@ -1751,6 +1833,8 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         applyPaletteRef.current = null;
         applyTimeRef.current = null;
         generateTownRef.current = null;
+        exportStateRef.current = null;
+        importStateRef.current = null;
         resetCameraRef.current = null;
         setLoopPausedRef.current = null;
         captureRef.current = null;

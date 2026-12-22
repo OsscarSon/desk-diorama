@@ -16,7 +16,7 @@ export function createDioramaRenderer(
   canvas: HTMLCanvasElement,
   options: DioramaRendererOptions = {}
 ): THREE.WebGLRenderer {
-  const { alpha = false, shadows = true, exposure = 1.08 } = options;
+  const { alpha = false, shadows = true, exposure = 1.12 } = options;
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -310,4 +310,77 @@ export function createSignTexture(
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
   return texture;
+}
+
+/**
+ * Create a lightweight procedural PMREM softbox studio environment texture
+ * so metals, glass, silicone squishies, and ceramic surfaces gleam with zero external HDRs.
+ */
+export function createSoftStudioEnv(
+  renderer: THREE.WebGLRenderer,
+  mood: 'warm' | 'cool' | 'studio' = 'studio'
+): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  const bg =
+    mood === 'warm' ? 0x1b1511 : mood === 'cool' ? 0x101722 : 0x16171a;
+  envScene.background = new THREE.Color(bg);
+
+  const panelGeo = new THREE.PlaneGeometry(1, 1);
+  const makePanel = (
+    color: string,
+    intensity: number,
+    pos: [number, number, number],
+    scale: [number, number]
+  ) => {
+    const c = new THREE.Color(color).multiplyScalar(intensity);
+    const mat = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(panelGeo, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.scale.set(scale[0], scale[1], 1);
+    mesh.lookAt(0, 0, 0);
+    envScene.add(mesh);
+  };
+
+  if (mood === 'warm') {
+    makePanel('#fff0d2', 3.4, [6, 7, 5], [7, 5]);
+    makePanel('#ffd39e', 1.8, [-6, 3, 4], [6, 4]);
+    makePanel('#9bb7d9', 1.2, [0, 5, -7], [8, 4]);
+    makePanel('#ffefc8', 2.2, [0, 9, 0], [5, 5]);
+  } else if (mood === 'cool') {
+    makePanel('#e6f3ff', 3.2, [6, 7, 5], [7, 5]);
+    makePanel('#7fb5e6', 1.8, [-6, 4, 3], [6, 4]);
+    makePanel('#b4d4f5', 1.5, [0, 4, -7], [8, 3.5]);
+    makePanel('#f0f8ff', 2.1, [0, 9, 0], [5, 5]);
+  } else {
+    makePanel('#ffffff', 3.1, [6, 7, 5], [6, 4]);
+    makePanel('#ffe6be', 1.9, [-6, 3.5, 4], [6, 3.5]);
+    makePanel('#a6c9f0', 1.7, [0, 4, -7], [9, 3.2]);
+    makePanel('#f4f6fa', 2.3, [0, 9, 0], [5, 5]);
+  }
+
+  const rt = pmrem.fromScene(envScene, 0.04);
+  const envTexture = rt.texture;
+
+  envScene.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (m.material instanceof THREE.Material) m.material.dispose();
+  });
+  panelGeo.dispose();
+  pmrem.dispose();
+
+  return envTexture;
+}
+
+/**
+ * Map current local wall-clock hour to a gentle lighting mood slot.
+ */
+export function getRealTimeLightingSlot(): 'morning' | 'day' | 'dusk' | 'night' {
+  const hour = new Date().getHours();
+  if (hour >= 6 && hour <= 9) return 'morning';
+  if (hour >= 10 && hour <= 16) return 'day';
+  if (hour >= 17 && hour <= 19) return 'dusk';
+  return 'night';
 }

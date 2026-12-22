@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
@@ -9,9 +9,16 @@ import {
   createGrainTexture,
   createWoodTexture,
   disposeThreeScene,
+  getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import {
+  createMiniOrangeCat,
+  getCatHostScene,
+  sendCatHome,
+  subscribeCatHost,
+} from '../../utils/wanderingCat';
 
 interface RoomSettings {
   explode: number;
@@ -201,16 +208,42 @@ function parseSettings(values: SceneProps['values']): RoomSettings {
 }
 
 const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
-  ({ values, paused, muted, onCanvasThemeChange }, ref) => {
+  ({ values, paused, muted, globalRealTime, onCanvasThemeChange }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
     const parsed = parseSettings(values);
     const prevPropRef = useRef<RoomSettings>(parsed);
     const stateRef = useRef<RoomSettings>({ ...parsed });
+    const globalRealTimeRef = useRef<boolean>(Boolean(globalRealTime));
     const pausedRef = useRef<boolean>(paused);
     const mutedRef = useRef<boolean>(muted);
     const soundRef = useRef<DioramaSound | null>(null);
+    const [catToast, setCatToast] = useState<string | null>(null);
+    const toastTimerRef = useRef<number | null>(null);
+    const mountedRef = useRef<boolean>(true);
+
+    const showCatToast = (msg: string) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (mountedRef.current) setCatToast(msg);
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        if (mountedRef.current) setCatToast(null);
+      }, 3200);
+    };
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+      };
+    }, []);
 
     const sceneApiRef = useRef<{
       reset: () => void;
@@ -237,6 +270,17 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       prevPropRef.current = next;
       sceneApiRef.current?.syncRainAudio();
     }, [values]);
+
+    useEffect(() => {
+      const enabled = Boolean(globalRealTime);
+      globalRealTimeRef.current = enabled;
+      if (enabled) {
+        const slot = getRealTimeLightingSlot();
+        if (slot === 'dusk' || slot === 'night') {
+          stateRef.current.lampOn = true;
+        }
+      }
+    }, [globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -741,6 +785,13 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         chairGroup.add(leg);
       }
 
+      // Visiting wandering orange tabby cat curled comfortably on the olive armchair seat
+      const wanderingCat = createMiniOrangeCat(0.88);
+      wanderingCat.group.position.set(-0.12, 0.57, 0.08);
+      wanderingCat.group.rotation.y = 0.22;
+      wanderingCat.group.visible = getCatHostScene() === 'cutaway-room';
+      chairGroup.add(wanderingCat.group);
+
       // 3c. Corner Espresso Coffee Nook (right back wall)
       const coffeeGroup = new THREE.Group();
       coffeeGroup.position.set(1.48, 0, -1.62);
@@ -1122,8 +1173,13 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
 
       const onPointerMove = (e: PointerEvent) => {
         updatePointer(e);
-        const all = [...lampHitTargets, ...fanHitTargets, ...windowHitTargets];
-        const hits = raycaster.intersectObjects(all, false);
+        const all = [
+          ...lampHitTargets,
+          ...fanHitTargets,
+          ...windowHitTargets,
+          ...(wanderingCat.group.visible ? [wanderingCat.group] : []),
+        ];
+        const hits = raycaster.intersectObjects(all, true);
         canvas.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
       };
 
@@ -1137,6 +1193,16 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
         updatePointer(e);
 
+        if (
+          wanderingCat.group.visible &&
+          raycaster.intersectObject(wanderingCat.group, true).length > 0
+        ) {
+          wanderingCat.triggerHappy();
+          sound.playCatMeow();
+          sendCatHome();
+          showCatToast('小橘猫伸了个懒腰，溜回南洋茶室了');
+          return;
+        }
         if (raycaster.intersectObjects(lampHitTargets, false).length > 0) {
           stateRef.current.lampOn = !stateRef.current.lampOn;
           sound.playSwitchClick();
@@ -1166,17 +1232,41 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       const resizeObserver = new ResizeObserver(handleResize);
       resizeObserver.observe(container);
 
+      const unsubscribeCat = subscribeCatHost((host) => {
+        wanderingCat.group.visible = host === 'cutaway-room';
+        if (pausedRef.current) renderer.render(scene, camera);
+      });
+
       // Animation state
       let rafId = 0;
       let lastTime = performance.now();
+      let simTime = 0;
       let currentExplode = stateRef.current.explode;
       let fanSpeed = stateRef.current.fanOn ? 3.2 : 0;
       const rainSkyColor = new THREE.Color('#6a7b91');
       const sunnySkyColor = new THREE.Color('#d7e2ec');
+      const morningSkyColor = new THREE.Color('#dbeaf4');
+      const duskSkyColor = new THREE.Color('#a67568');
+      const nightSkyColor = new THREE.Color('#192238');
+      const targetSkyColor = new THREE.Color();
+      const targetHemiSky = new THREE.Color();
+      const targetKeyColor = new THREE.Color();
+
+      if (globalRealTimeRef.current) {
+        const slot = getRealTimeLightingSlot();
+        if (slot === 'dusk' || slot === 'night') {
+          stateRef.current.lampOn = true;
+        }
+      }
 
       const renderFrame = (dt: number) => {
+        simTime += dt;
         const s = stateRef.current;
         const k = 1 - Math.exp(-dt * 5.2);
+
+        if (wanderingCat.group.visible) {
+          wanderingCat.update(dt, simTime);
+        }
 
         // Smooth exploded-view lerp
         currentExplode += (s.explode - currentExplode) * k;
@@ -1214,14 +1304,50 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         fanSpeed += (targetFanSpeed - fanSpeed) * (1 - Math.exp(-dt * 2.4));
         fanRotor.rotation.y += fanSpeed * dt;
 
-        // Window rain streak animation & cozy mood dimming
-        windowSkyMat.color.lerp(s.windowRain ? rainSkyColor : sunnySkyColor, k);
+        // Window rain streak animation & cozy mood dimming (plus optional global real-time sky)
+        let targetKeyInt = s.windowRain ? 1.35 : 1.98;
+        let targetHemiInt = 0.65;
+        let targetRimInt = 0.78;
+        targetSkyColor.copy(s.windowRain ? rainSkyColor : sunnySkyColor);
+        targetHemiSky.set('#fff3e0');
+        targetKeyColor.set('#ffeed2');
+
+        if (globalRealTimeRef.current) {
+          const slot = getRealTimeLightingSlot();
+          if (slot === 'night') {
+            targetSkyColor.copy(nightSkyColor);
+            targetHemiSky.set('#465b88');
+            targetKeyColor.set('#9ab6e0');
+            targetKeyInt = s.windowRain ? 0.52 : 0.68;
+            targetHemiInt = 0.36;
+            targetRimInt = 0.55;
+          } else if (slot === 'dusk') {
+            targetSkyColor.copy(s.windowRain ? rainSkyColor.clone().multiplyScalar(0.75) : duskSkyColor);
+            targetHemiSky.set('#c4988e');
+            targetKeyColor.set('#ffc594');
+            targetKeyInt = s.windowRain ? 0.85 : 1.12;
+            targetHemiInt = 0.48;
+            targetRimInt = 0.68;
+          } else if (slot === 'morning') {
+            targetSkyColor.copy(s.windowRain ? rainSkyColor : morningSkyColor);
+            targetHemiSky.set('#e8f2fc');
+            targetKeyColor.set('#fff4e0');
+            targetKeyInt = s.windowRain ? 1.25 : 1.85;
+            targetHemiInt = 0.72;
+          }
+        }
+
+        windowSkyMat.color.lerp(targetSkyColor, k);
         windowRainMat.opacity += ((s.windowRain ? 0.82 : 0) - windowRainMat.opacity) * k;
         if (windowRainMat.opacity > 0.01) {
           rainGlassTex.offset.y = (rainGlassTex.offset.y + dt * 1.45) % 1;
           rainGlassTex.offset.x = (rainGlassTex.offset.x + dt * 0.12) % 1;
         }
-        keyLight.intensity += ((s.windowRain ? 1.35 : 1.98) - keyLight.intensity) * k;
+        keyLight.intensity += (targetKeyInt - keyLight.intensity) * k;
+        keyLight.color.lerp(targetKeyColor, k);
+        hemiLight.intensity += (targetHemiInt - hemiLight.intensity) * k;
+        hemiLight.color.lerp(targetHemiSky, k);
+        rimLight.intensity += (targetRimInt - rimLight.intensity) * k;
 
         controls.update();
         renderer.render(scene, camera);
@@ -1287,6 +1413,7 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
 
       return () => {
         stopLoop();
+        unsubscribeCat();
         sceneApiRef.current = null;
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerdown', onPointerDown);
@@ -1302,6 +1429,11 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
+        {catToast && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/20 bg-black/60 px-3.5 py-1.5 text-xs tracking-wide text-amber-100/95 shadow-lg backdrop-blur-md">
+            {catToast}
+          </div>
+        )}
       </div>
     );
   }

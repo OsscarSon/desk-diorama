@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
@@ -9,6 +9,7 @@ import {
   createGrainTexture,
   createWoodTexture,
   disposeThreeScene,
+  getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
@@ -265,12 +266,45 @@ function createCrystalGeometry(radius: number, height: number): THREE.BufferGeom
   return geom;
 }
 
-function parseSettings(values: SceneProps['values']): TerrariumSettings {
-  const weatherRaw = values.weather;
-  const weather: WeatherMode =
-    weatherRaw === 'rain' || weatherRaw === 'mist' || weatherRaw === 'evening' || weatherRaw === 'sunny'
-      ? weatherRaw
-      : 'sunny';
+const PLANTED_AT_KEY = 'desk-diorama:terrarium-planted-at';
+const BONUS_DAYS_KEY = 'desk-diorama:terrarium-bonus-days';
+
+function readTerrariumAge(): { plantedAt: number; bonusDays: number; ageDays: number } {
+  const now = Date.now();
+  let plantedAt = now;
+  let bonusDays = 0;
+  try {
+    const savedPlanted = window.localStorage.getItem(PLANTED_AT_KEY);
+    const parsedPlanted = savedPlanted ? Number(savedPlanted) : NaN;
+    if (Number.isFinite(parsedPlanted) && parsedPlanted > 0 && parsedPlanted <= now) {
+      plantedAt = parsedPlanted;
+    } else {
+      window.localStorage.setItem(PLANTED_AT_KEY, String(now));
+    }
+    const savedBonus = window.localStorage.getItem(BONUS_DAYS_KEY);
+    const parsedBonus = savedBonus ? Number(savedBonus) : NaN;
+    if (Number.isFinite(parsedBonus) && parsedBonus >= 0) {
+      bonusDays = Math.floor(parsedBonus);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const ageDays = Math.min(30, Math.max(1, 1 + Math.floor((now - plantedAt) / 86400000) + bonusDays));
+  return { plantedAt, bonusDays, ageDays };
+}
+
+function parseSettings(values: SceneProps['values'], globalRealTime?: boolean): TerrariumSettings {
+  let weather: WeatherMode;
+  if (globalRealTime) {
+    const slot = getRealTimeLightingSlot();
+    weather = slot === 'night' || slot === 'dusk' ? 'evening' : 'sunny';
+  } else {
+    const weatherRaw = values.weather;
+    weather =
+      weatherRaw === 'rain' || weatherRaw === 'mist' || weatherRaw === 'evening' || weatherRaw === 'sunny'
+        ? weatherRaw
+        : 'sunny';
+  }
 
   const interaction: InteractionMode =
     values.interaction === 'place-stone' ? 'place-stone' : 'spray';
@@ -282,11 +316,18 @@ function parseSettings(values: SceneProps['values']): TerrariumSettings {
 }
 
 const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
-  ({ values, paused, muted, onCanvasThemeChange }, ref) => {
+  ({ values, paused, muted, globalRealTime, onCanvasThemeChange }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-    const settingsRef = useRef<TerrariumSettings>(parseSettings(values));
+    const growthRef = useRef<{ plantedAt: number; bonusDays: number; ageDays: number }>(
+      typeof window !== 'undefined'
+        ? readTerrariumAge()
+        : { plantedAt: Date.now(), bonusDays: 0, ageDays: 1 }
+    );
+    const [ageDays, setAgeDays] = useState<number>(growthRef.current.ageDays);
+
+    const settingsRef = useRef<TerrariumSettings>(parseSettings(values, globalRealTime));
     const pausedRef = useRef<boolean>(paused);
     const mutedRef = useRef<boolean>(muted);
     const soundRef = useRef<DioramaSound | null>(null);
@@ -298,6 +339,7 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
       captureFrame: () => string | null;
       triggerAction: (key: string) => void;
       applyWeatherAudio: () => void;
+      applyGrowth: (days: number, immediate?: boolean) => void;
     } | null>(null);
 
     useEffect(() => {
@@ -305,9 +347,9 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
     }, [onCanvasThemeChange]);
 
     useEffect(() => {
-      settingsRef.current = parseSettings(values);
+      settingsRef.current = parseSettings(values, globalRealTime);
       sceneApiRef.current?.applyWeatherAudio();
-    }, [values]);
+    }, [values, globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -600,16 +642,27 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
       tufts.receiveShadow = true;
       tufts.castShadow = true;
       const tuftPalette = ['#4b6e2e', '#5e8438', '#3e5c26', '#729443', '#527335'];
+      const tuftBases: Array<{
+        pos: THREE.Vector3;
+        rotY: number;
+        sx: number;
+        sy: number;
+        sz: number;
+      }> = [];
       for (let i = 0; i < tuftCount; i++) {
         const r = 0.25 + rand() * 1.28;
         const a = rand() * Math.PI * 2;
         const tx = Math.cos(a) * r;
         const tz = Math.sin(a) * r;
         const ty = getMossHeight(tx, tz) - 0.035;
-        dummy.position.set(tx, ty, tz);
-        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        const rotY = rand() * Math.PI * 2;
         const s = 0.65 + rand() * 1.15;
-        dummy.scale.set(s, 0.35 + rand() * 0.35, s * (0.8 + rand() * 0.35));
+        const sy = 0.35 + rand() * 0.35;
+        const sz = s * (0.8 + rand() * 0.35);
+        tuftBases.push({ pos: new THREE.Vector3(tx, ty, tz), rotY, sx: s, sy, sz });
+        dummy.position.set(tx, ty, tz);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.set(s, sy, sz);
         dummy.updateMatrix();
         tufts.setMatrixAt(i, dummy.matrix);
         tufts.setColorAt(i, new THREE.Color(tuftPalette[i % tuftPalette.length]));
@@ -758,9 +811,11 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
         { x: 0.14, z: -0.78, fronds: 8, scale: 0.88 },
       ];
       const animatedFronds: Array<{ mesh: THREE.Object3D; baseRx: number; phase: number; amp: number }> = [];
+      const fernRoots: THREE.Group[] = [];
       for (const rosette of fernRosettes) {
         const root = new THREE.Group();
         root.position.set(rosette.x, getMossHeight(rosette.x, rosette.z) + 0.02, rosette.z);
+        fernRoots.push(root);
         for (let i = 0; i < rosette.fronds; i++) {
           const angle = (i / rosette.fronds) * Math.PI * 2 + (rand() - 0.5) * 0.25;
           const length = (0.72 + rand() * 0.34) * rosette.scale;
@@ -821,6 +876,109 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
 
         strataGroup.add(mGroup);
       }
+
+      // Growth-unlocked sprouting mushrooms & delicate white moss buds
+      const growthSprouts: Array<{ group: THREE.Group; minDay: number }> = [];
+      const sproutMushroomSpecs: Array<[number, number, number, number, number]> = [
+        [-0.32, 0.92, 0.14, 0.064, 3],
+        [0.82, 0.44, 0.12, 0.056, 3],
+        [-0.92, -0.48, 0.17, 0.074, 6],
+        [0.24, 0.72, 0.11, 0.052, 6],
+        [0.64, -0.68, 0.16, 0.07, 10],
+        [-0.48, -0.84, 0.13, 0.06, 10],
+      ];
+      for (let i = 0; i < sproutMushroomSpecs.length; i++) {
+        const [mx, mz, mh, capR, minDay] = sproutMushroomSpecs[i];
+        const mGroup = new THREE.Group();
+        mGroup.position.set(mx, getMossHeight(mx, mz) - 0.01, mz);
+        mGroup.rotation.set((rand() - 0.5) * 0.22, rand() * Math.PI * 2, (rand() - 0.5) * 0.22);
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(capR * 0.22, capR * 0.32, mh, 8), stemMat);
+        stem.position.y = mh * 0.5;
+        stem.castShadow = true;
+        mGroup.add(stem);
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(capR, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
+          i % 2 === 0 ? capMatLight : capMat
+        );
+        cap.position.y = mh * 0.92;
+        cap.scale.y = 0.72;
+        cap.castShadow = true;
+        mGroup.add(cap);
+        mGroup.visible = false;
+        strataGroup.add(mGroup);
+        growthSprouts.push({ group: mGroup, minDay });
+      }
+
+      const budStemMat = new THREE.MeshStandardMaterial({ color: '#6b9445', roughness: 0.85 });
+      const budHeadMat = new THREE.MeshStandardMaterial({
+        color: '#f7f3ea',
+        emissive: '#e8e2d0',
+        emissiveIntensity: 0.18,
+        roughness: 0.55,
+      });
+      const budSpecs: Array<[number, number, number]> = [
+        [-0.22, 0.68, 3],
+        [0.42, 0.84, 3],
+        [-0.86, 0.18, 3],
+        [0.95, 0.12, 6],
+        [-0.64, -0.68, 6],
+        [0.12, -0.52, 6],
+        [-0.14, 1.12, 10],
+        [0.62, 0.68, 10],
+        [-0.98, 0.52, 10],
+      ];
+      for (const [bx, bz, minDay] of budSpecs) {
+        const bGroup = new THREE.Group();
+        bGroup.position.set(bx, getMossHeight(bx, bz) - 0.01, bz);
+        for (let j = 0; j < 2; j++) {
+          const ox = (j - 0.5) * 0.06;
+          const oz = (rand() - 0.5) * 0.06;
+          const h = 0.11 + rand() * 0.06;
+          const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.008, h, 5), budStemMat);
+          stem.position.set(ox, h * 0.5, oz);
+          stem.rotation.z = (rand() - 0.5) * 0.25;
+          const head = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), budHeadMat);
+          head.position.set(ox, h, oz);
+          bGroup.add(stem, head);
+        }
+        bGroup.visible = false;
+        strataGroup.add(bGroup);
+        growthSprouts.push({ group: bGroup, minDay });
+      }
+
+      let visualAgeDays = growthRef.current.ageDays;
+      const applyGrowthVisuals = (days: number) => {
+        const t = THREE.MathUtils.clamp((days - 1) / 29, 0, 1);
+        const mossScale = THREE.MathUtils.lerp(0.78, 1.18, t);
+        for (let i = 0; i < tuftBases.length; i++) {
+          const tb = tuftBases[i];
+          dummy.position.copy(tb.pos);
+          dummy.rotation.set(0, tb.rotY, 0);
+          dummy.scale.set(tb.sx * mossScale, tb.sy * mossScale, tb.sz * mossScale);
+          dummy.updateMatrix();
+          tufts.setMatrixAt(i, dummy.matrix);
+        }
+        tufts.instanceMatrix.needsUpdate = true;
+
+        const fernH = THREE.MathUtils.lerp(0.72, 1.25, t);
+        const fernXZ = THREE.MathUtils.lerp(0.84, 1.12, t);
+        for (const root of fernRoots) {
+          root.scale.set(fernXZ, fernH, fernXZ);
+        }
+
+        for (const sp of growthSprouts) {
+          if (days < sp.minDay) {
+            sp.group.visible = false;
+            sp.group.scale.setScalar(0.001);
+          } else {
+            sp.group.visible = true;
+            const localT = THREE.MathUtils.clamp((days - sp.minDay + 0.6) / 4.5, 0, 1);
+            const sc = THREE.MathUtils.lerp(0.42, 1.14, localT);
+            sp.group.scale.setScalar(sc);
+          }
+        }
+      };
+      applyGrowthVisuals(visualAgeDays);
 
       // InstancedMesh of 480 gently swaying moss/grass blades via custom ShaderMaterial
       const bladeCount = 480;
@@ -1417,9 +1575,14 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
         grassUniforms.uAmbientColor.value.lerp(wt.ambientGrass, lerpK);
         grassUniforms.uLightColor.value.lerp(wt.lightGrass, lerpK);
 
-        // Gentle fern sway
+        // Gentle fern sway & smooth real-day growth transition
         for (const f of animatedFronds) {
           f.mesh.rotation.x = f.baseRx + Math.sin(simTime * 1.1 + f.phase) * f.amp;
+        }
+        const targetDays = growthRef.current.ageDays;
+        if (Math.abs(targetDays - visualAgeDays) > 0.01) {
+          visualAgeDays += (targetDays - visualAgeDays) * (1 - Math.exp(-dt * 4.5));
+          applyGrowthVisuals(visualAgeDays);
         }
 
         // Condensation mist decays spray boost smoothly
@@ -1617,9 +1780,39 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
         triggerAction: (key: string) => {
           if (key === 'sprayMist') {
             triggerMistSpray();
+          } else if (key === 'growDay') {
+            const nextBonus = growthRef.current.bonusDays + 2;
+            const now = Date.now();
+            const nextAge = Math.min(
+              30,
+              Math.max(1, 1 + Math.floor((now - growthRef.current.plantedAt) / 86400000) + nextBonus)
+            );
+            growthRef.current = {
+              ...growthRef.current,
+              bonusDays: nextBonus,
+              ageDays: nextAge,
+            };
+            try {
+              window.localStorage.setItem(BONUS_DAYS_KEY, String(nextBonus));
+            } catch {
+              // ignore storage errors
+            }
+            setAgeDays(nextAge);
+            sound.playPentatonicChime(nextAge);
+            if (pausedRef.current) {
+              visualAgeDays = nextAge;
+              applyGrowthVisuals(nextAge);
+              renderFrame(0.016);
+            }
           }
         },
         applyWeatherAudio,
+        applyGrowth: (days: number, immediate = false) => {
+          if (immediate) {
+            visualAgeDays = days;
+            applyGrowthVisuals(days);
+          }
+        },
       };
 
       return () => {
@@ -1640,6 +1833,9 @@ const TerrariumJarScene = forwardRef<SceneHandle, SceneProps>(
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full cursor-pointer" />
+        <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-emerald-200/15 bg-black/50 px-3.5 py-1.5 text-xs tracking-wide text-emerald-100/85 shadow-lg backdrop-blur-md">
+          生态瓶 · 培育第 {ageDays} 天
+        </div>
       </div>
     );
   }

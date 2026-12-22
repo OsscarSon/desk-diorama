@@ -60,12 +60,15 @@ export interface SceneHandle {
   setMuted: (muted: boolean) => void;
   captureFrame: () => string | null;
   triggerAction?: (key: string) => void;
+  exportState?: () => string | null;
+  importState?: (encoded: string) => void;
 }
 
 export interface SceneProps {
   values: SceneControlValues;
   paused: boolean;
   muted: boolean;
+  globalRealTime?: boolean;
   onCanvasThemeChange?: (theme: CanvasTheme) => void;
 }
 
@@ -78,6 +81,8 @@ export interface SceneEntry {
   name: string;
   subtitle: string;
   category: SceneCategoryId;
+  groupId: string;
+  groupLabel: string;
   status: 'ready' | 'planned';
   hasAudio: boolean;
   description: string;

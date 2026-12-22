@@ -10,9 +10,15 @@ import {
   createSignTexture,
   createWoodTexture,
   disposeThreeScene,
+  getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import {
+  CAT_HOME_SCENE,
+  getCatHostScene,
+  subscribeCatHost,
+} from '../../utils/wanderingCat';
 
 type LightingMode = 'dusk' | 'night' | 'day';
 type RoomId = 'kopitiam' | 'apothecary' | 'mart' | 'bookstore' | 'bakery' | 'attic';
@@ -223,12 +229,22 @@ function createArtCanvasTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function resolveStreetLighting(raw: LightingMode, globalRealTime?: boolean): LightingMode {
+  if (!globalRealTime) return raw;
+  const slot = getRealTimeLightingSlot();
+  if (slot === 'dusk') return 'dusk';
+  if (slot === 'night') return 'night';
+  return 'day';
+}
+
 const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
-  ({ values, paused, muted, onCanvasThemeChange }, ref) => {
+  ({ values, paused, muted, globalRealTime, onCanvasThemeChange }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-    const lightingRef = useRef<LightingMode>((values.lighting as LightingMode) || 'dusk');
+    const lightingRef = useRef<LightingMode>(
+      resolveStreetLighting((values.lighting as LightingMode) || 'dusk', globalRealTime)
+    );
     const rainRef = useRef<boolean>(Boolean(values.rain));
     const autoRotateRef = useRef<boolean>(
       values.autoRotate !== undefined ? Boolean(values.autoRotate) : true
@@ -250,7 +266,10 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
     }, [onCanvasThemeChange]);
 
     useEffect(() => {
-      const nextLight = (values.lighting as LightingMode) || 'dusk';
+      const nextLight = resolveStreetLighting(
+        (values.lighting as LightingMode) || 'dusk',
+        globalRealTime
+      );
       if (nextLight !== lightingRef.current) {
         lightingRef.current = nextLight;
         applyLightingRef.current?.(nextLight);
@@ -266,7 +285,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         autoRotateRef.current = nextRotate;
         applyAutoRotateRef.current?.(nextRotate);
       }
-    }, [values.lighting, values.rain, values.autoRotate]);
+    }, [values.lighting, values.rain, values.autoRotate, globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -1330,6 +1349,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       const catBaseY = 0.12;
       catGroup.position.set(0.18, catBaseY, 2.32);
       catGroup.rotation.y = 0.44;
+      catGroup.visible = getCatHostScene() === CAT_HOME_SCENE;
       root.add(catGroup);
 
       const catOrangeMat = new THREE.MeshStandardMaterial({ color: '#e08338', roughness: 0.8 });
@@ -1713,6 +1733,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           room?: RoomId;
         };
         if (data.interactiveType === 'cat') {
+          if (!catGroup.visible) return;
           catAnimTimer = 0.85;
           sound.playCatMeow();
         } else if (data.interactiveType === 'kopi') {
@@ -1879,6 +1900,13 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       };
       controls.addEventListener('change', onControlsChange);
 
+      const unsubscribeCat = subscribeCatHost((host) => {
+        catGroup.visible = host === CAT_HOME_SCENE;
+        if (!isRunning) {
+          renderer.render(scene, camera);
+        }
+      });
+
       renderer.render(scene, camera);
       if (isRunning) {
         rafId = requestAnimationFrame(animate);
@@ -1886,6 +1914,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
 
       return () => {
         isRunning = false;
+        unsubscribeCat();
         if (rafId) cancelAnimationFrame(rafId);
         ro.disconnect();
         controls.removeEventListener('change', onControlsChange);
