@@ -4,16 +4,17 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createNoise2D } from 'simplex-noise';
 import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
-  captureRendererFrame,
   createDioramaRenderer,
   createGradientBackdropTexture,
   createGrainTexture,
   createSignTexture,
-  createWoodTexture,
   disposeThreeScene,
   getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createDioramaComposer } from '../../utils/postFX';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 import {
   createMiniOrangeCat,
@@ -352,7 +353,7 @@ function createSpokedWheel(
  */
 function createLocomotive(
   windowMat: THREE.MeshStandardMaterial,
-  headlampMat: THREE.MeshBasicMaterial,
+  headlampMat: THREE.Material,
   headlampConeMat: THREE.MeshBasicMaterial,
   headlampLight: THREE.PointLight
 ): { group: THREE.Group; wheels: THREE.Object3D[]; rods: THREE.Object3D[]; stackTip: THREE.Object3D } {
@@ -924,6 +925,11 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       controls.update();
 
       resizeDioramaRenderer(renderer, camera, container.clientWidth, container.clientHeight);
+      const composer = createDioramaComposer(renderer, scene, camera, {
+        strength: 0.25,
+        radius: 0.42,
+        threshold: 0.9,
+      });
 
       // Lighting rig
       const hemiLight = new THREE.HemisphereLight(0xaec6f0, 0x3b4938, 0.65);
@@ -971,11 +977,13 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       }
 
       // ---- 1. Bevelled Walnut Tabletop Plinth ----
-      const woodTex = createWoodTexture(256, '#5f3b22', '#3a2212');
-      woodTex.repeat.set(3, 1);
+      const walnutMaps = createPBRMaterialMaps('walnut', { repeatX: 3, repeatY: 3 });
       const plinthMat = new THREE.MeshStandardMaterial({
-        map: woodTex,
-        roughness: 0.56,
+        map: walnutMaps.map,
+        normalMap: walnutMaps.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: walnutMaps.roughnessMap,
+        roughness: 1.0,
         metalness: 0.08,
       });
       const brassTrimMat = new THREE.MeshStandardMaterial({
@@ -1536,7 +1544,13 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       stationGroup.add(signBoard, signBoardFront);
 
       // Warm glowing station lamp
-      const lampMat = new THREE.MeshBasicMaterial({ color: 0xffd584 });
+      const lampMat = new THREE.MeshStandardMaterial({
+        color: 0xfff0c4,
+        emissive: 0xffbe5c,
+        emissiveIntensity: 2.1,
+        roughness: 0.2,
+        toneMapped: false,
+      });
       const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 0.78, 8), new THREE.MeshStandardMaterial({ color: 0x26282d, metalness: 0.7 }));
       lampPost.position.set(-0.68, 0.48, -0.18);
       const lampBulb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), lampMat);
@@ -1544,6 +1558,54 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       const stationLight = new THREE.PointLight(0xffb85c, 1.8, 3.8);
       stationLight.position.set(-0.68, 0.92, -0.18);
       stationGroup.add(lampPost, lampBulb, stationLight);
+
+      // 3 charming N-scale figurines grounded cleanly on 山谷小站 platform (y = 0.14)
+      const stationScale = 0.72;
+      const stationmaster = createMiniPerson({
+        id: 'stationmaster',
+        label: 'Stationmaster',
+        pose: 'stand-station',
+        scale: stationScale,
+        outfitColor: '#253953',
+        hat: 'peaked-cap',
+        hatColor: '#1f2d40',
+        prop: 'lantern',
+        secondaryProp: 'flag',
+      });
+      stationmaster.group.position.set(-0.35, 0.14, -0.22);
+      stationmaster.group.rotation.y = Math.PI + 0.12;
+      stationGroup.add(stationmaster.group);
+
+      const waitingPassenger = createMiniPerson({
+        id: 'waiting-passenger',
+        label: 'Waiting Passenger',
+        pose: 'sit-chill',
+        scale: stationScale,
+        outfitColor: '#7a4f44',
+        scarfColor: '#c9433d',
+        hairStyle: 'bob',
+      });
+      // Bench seat top is y = 0.27; thigh underside sits at local y = 0.12 * scale
+      waitingPassenger.group.position.set(-0.08, 0.27 - 0.12 * stationScale, 0.13);
+      waitingPassenger.group.rotation.y = 0.08;
+      stationGroup.add(waitingPassenger.group);
+
+      const traveler = createMiniPerson({
+        id: 'traveler',
+        label: 'Traveler',
+        pose: 'stand-station',
+        scale: stationScale,
+        outfitColor: '#5c7c68',
+        hat: 'beret',
+        hatColor: '#b8764a',
+        prop: 'suitcase',
+      });
+      traveler.group.position.set(0.58, 0.14, -0.06);
+      traveler.group.rotation.y = -0.35;
+      stationGroup.add(traveler.group);
+
+      const stationPeople = [stationmaster, waitingPassenger, traveler];
+      const stationPeopleIds = ['stationmaster', 'waiting-passenger', 'traveler'];
 
       // Visiting wandering orange tabby cat waiting patiently on the 山谷小站 platform
       const wanderingCat = createMiniOrangeCat(0.9);
@@ -1560,6 +1622,7 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         emissive: 0xffaa44,
         emissiveIntensity: 1.9,
         roughness: 0.25,
+        toneMapped: false,
       });
 
       const cabinGroup = new THREE.Group();
@@ -1740,7 +1803,13 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       dioramaRoot.add(fireflyPoints);
 
       // ---- 10. Animated Steam Locomotive + Tender + 2 Passenger Cars ----
-      const headlampMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
+      const headlampMat = new THREE.MeshStandardMaterial({
+        color: 0xfff3c4,
+        emissive: 0xffd570,
+        emissiveIntensity: 2.3,
+        roughness: 0.15,
+        toneMapped: false,
+      });
       const headlampConeMat = new THREE.MeshBasicMaterial({
         color: 0xffd27a,
         transparent: true,
@@ -1853,6 +1922,8 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           rimLight.color.setHex(0x9bc7f0);
           rimLight.intensity = 0.55;
           windowGlowMat.emissiveIntensity = 0.35;
+          lampMat.emissiveIntensity = 0.4;
+          headlampMat.emissiveIntensity = 0.6;
           stationLight.intensity = 0.25;
           cabinLight.intensity = 0.25;
           headlampLight.intensity = 0.4;
@@ -1871,6 +1942,8 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           rimLight.color.setHex(0x6b90e0);
           rimLight.intensity = 0.85;
           windowGlowMat.emissiveIntensity = 1.95;
+          lampMat.emissiveIntensity = 2.0;
+          headlampMat.emissiveIntensity = 2.3;
           stationLight.intensity = 2.0;
           cabinLight.intensity = 2.4;
           headlampLight.intensity = 3.4;
@@ -1889,6 +1962,8 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           rimLight.color.setHex(0x4b70b8);
           rimLight.intensity = 0.65;
           windowGlowMat.emissiveIntensity = 2.75;
+          lampMat.emissiveIntensity = 2.55;
+          headlampMat.emissiveIntensity = 2.6;
           stationLight.intensity = 3.2;
           cabinLight.intensity = 3.4;
           headlampLight.intensity = 5.4;
@@ -1986,6 +2061,22 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           return;
         }
 
+        const hitsPeople = raycaster.intersectObjects(
+          stationPeople.map((p) => p.group),
+          true
+        );
+        if (hitsPeople.length > 0) {
+          const hitObj = hitsPeople[0].object;
+          if (hitObj.userData.interactive === 'mini-person') {
+            const pIdx = stationPeopleIds.indexOf(hitObj.userData.personId as string);
+            if (pIdx >= 0) {
+              stationPeople[pIdx].triggerReact();
+              sound.playPersonGreet(pIdx);
+              return;
+            }
+          }
+        }
+
         const hitsSwitch = raycaster.intersectObject(switchHitMesh, false);
         if (hitsSwitch.length > 0) {
           applySwitch(targetLoop === 'outer' ? 'inner' : 'outer', true);
@@ -2013,9 +2104,10 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       let wheelAngle = 0;
       let steamAccum = 0;
       let isDisposed = false;
+      let stationmasterWaved = false;
 
       const renderFrame = () => {
-        renderer.render(scene, camera);
+        composer.render();
       };
 
       const animate = (now: number) => {
@@ -2031,6 +2123,16 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         waterUniforms.uTime.value = elapsed;
         if (wanderingCat.group.visible) {
           wanderingCat.update(dt, elapsed);
+        }
+        for (const p of stationPeople) {
+          p.update(dt, elapsed);
+        }
+        const locoNearStation = locoBuilt.group.position.distanceTo(stationPos) < 2.2;
+        if (locoNearStation && !stationmasterWaved) {
+          stationmaster.triggerGesture();
+          stationmasterWaved = true;
+        } else if (!locoNearStation) {
+          stationmasterWaved = false;
         }
 
         // Smooth switch lever & rail point blade motion
@@ -2183,7 +2285,7 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         renderFrame();
       };
 
-      captureFnRef.current = () => captureRendererFrame(renderer, scene, camera);
+      captureFnRef.current = () => composer.captureFrame();
 
       setPausedFnRef.current = (next: boolean) => {
         if (next) {
@@ -2199,6 +2301,7 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           const { width, height } = entry.contentRect;
           if (width > 0 && height > 0) {
             resizeDioramaRenderer(renderer, camera, width, height);
+            composer.resize(width, height);
             if (pausedRef.current) renderFrame();
           }
         }
@@ -2214,6 +2317,8 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         canvas.removeEventListener('pointerup', onPointerUp);
         controls.dispose();
         Object.values(backdropTextures).forEach((tex) => tex.dispose());
+        walnutMaps.dispose();
+        composer.dispose();
         sound.dispose();
         soundRef.current = null;
         applyLightingFnRef.current = null;

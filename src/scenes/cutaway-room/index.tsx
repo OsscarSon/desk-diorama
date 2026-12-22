@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
-  captureRendererFrame,
   createDioramaRenderer,
   createGradientBackdropTexture,
   createGrainTexture,
@@ -12,6 +11,9 @@ import {
   getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createDioramaComposer } from '../../utils/postFX';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 import {
   createMiniOrangeCat,
@@ -351,8 +353,8 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       rimLight.position.set(-7.5, 5.2, -5.8);
       scene.add(rimLight);
 
-      // Soft shared procedural textures
-      const walnutTex = createWoodTexture(256, '#4f3320', '#2e1b0f');
+      // Soft shared procedural textures & PBR maps
+      const walnutPBR = createPBRMaterialMaps('walnut', { repeatX: 2, repeatY: 2 });
       const oakTex = createWoodTexture(256, '#b78958', '#8d6238');
       oakTex.repeat.set(2, 2);
       const darkOakTex = createWoodTexture(256, '#7a5434', '#50341e');
@@ -360,7 +362,14 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       plasterTex.repeat.set(2, 2);
 
       // Shared materials
-      const walnutMat = new THREE.MeshStandardMaterial({ map: walnutTex, roughness: 0.56, metalness: 0.05 });
+      const walnutMat = new THREE.MeshStandardMaterial({
+        map: walnutPBR.map,
+        normalMap: walnutPBR.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: walnutPBR.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.05,
+      });
       const oakMat = new THREE.MeshStandardMaterial({ map: oakTex, roughness: 0.62, metalness: 0.03 });
       const darkOakMat = new THREE.MeshStandardMaterial({ map: darkOakTex, roughness: 0.6, metalness: 0.04 });
       const plasterMat = new THREE.MeshStandardMaterial({ map: plasterTex, roughness: 0.9, metalness: 0.01 });
@@ -697,9 +706,10 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       const lampShadeMat = new THREE.MeshStandardMaterial({
         color: '#237552',
         emissive: '#3fa86b',
-        emissiveIntensity: 0.85,
+        emissiveIntensity: 1.25,
         roughness: 0.22,
         metalness: 0.12,
+        toneMapped: false,
       });
       const lampShade = new THREE.Mesh(
         new THREE.CylinderGeometry(0.095, 0.12, 0.28, 14, 1, false, 0, Math.PI),
@@ -711,7 +721,13 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       lampShade.castShadow = true;
       lampGroup.add(lampShade);
 
-      const bulbMat = new THREE.MeshBasicMaterial({ color: '#ffe8a8' });
+      const bulbMat = new THREE.MeshStandardMaterial({
+        color: '#fff2cc',
+        emissive: '#ffcf6e',
+        emissiveIntensity: 2.2,
+        roughness: 0.18,
+        toneMapped: false,
+      });
       const lampBulb = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), bulbMat);
       lampBulb.position.set(0, 0.35, 0.06);
       lampGroup.add(lampBulb);
@@ -721,6 +737,75 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       lampGroup.add(deskLampLight);
 
       lampHitTargets.push(lampBase, lampStem, lampShade, lampBulb);
+
+      // Oak desk chair with brass footrest & cozy seated room inhabitant
+      // Parented inside deskGroup -> layerFurniture so they stay locked during exploded-view transitions!
+      const deskChairGroup = new THREE.Group();
+      deskChairGroup.position.set(0.12, 0, 0.74);
+      deskChairGroup.rotation.y = 2.22;
+      deskGroup.add(deskChairGroup);
+
+      const dChairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.06, 0.50), oakMat);
+      dChairSeat.position.set(0, 0.42, 0);
+      dChairSeat.castShadow = true;
+      dChairSeat.receiveShadow = true;
+      deskChairGroup.add(dChairSeat);
+
+      const dChairBack = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.42, 0.055), oakMat);
+      dChairBack.position.set(0, 0.69, -0.23);
+      dChairBack.rotation.x = -0.14;
+      dChairBack.castShadow = true;
+      deskChairGroup.add(dChairBack);
+
+      // Subtle brass spindles connecting seat to backrest
+      for (const bx of [-0.18, 0, 0.18]) {
+        const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.24, 8), brassMat);
+        spindle.position.set(bx, 0.52, -0.21);
+        deskChairGroup.add(spindle);
+      }
+
+      // Splayed walnut legs resting cleanly on the oak floorboards (y = 0.02)
+      const dChairLegs: Array<[number, number, number, number]> = [
+        [-0.22, -0.19, -0.06, -0.06],
+        [0.22, -0.19, -0.06, 0.06],
+        [-0.22, 0.19, 0.06, -0.06],
+        [0.22, 0.19, 0.06, 0.06],
+      ];
+      for (const [lx, lz, rx, rz] of dChairLegs) {
+        const cLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.018, 0.40, 8), walnutMat);
+        cLeg.position.set(lx, 0.21, lz);
+        cLeg.rotation.set(rx, 0, rz);
+        cLeg.castShadow = true;
+        deskChairGroup.add(cLeg);
+      }
+
+      // Cozy front footrest bar right beneath the seated inhabitant's shoes (top y = 0.254)
+      const footrest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.028, 0.09), oakMat);
+      footrest.position.set(0, 0.24, 0.26);
+      footrest.castShadow = true;
+      deskChairGroup.add(footrest);
+      // Small side stretchers tying footrest into front chair legs
+      for (const sx of [-0.21, 0.21]) {
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.026, 0.11), walnutMat);
+        brace.position.set(sx, 0.24, 0.215);
+        deskChairGroup.add(brace);
+      }
+
+      // Cozy room inhabitant reading in a knit sweater on the oak desk chair
+      const roomPerson = createMiniPerson({
+        id: 'room-reader',
+        label: 'Cozy Reader',
+        pose: 'sit-read',
+        scale: 1.68,
+        outfitColor: '#c77d5a',
+        pantsColor: '#3c424f',
+        hairStyle: 'bun',
+        glasses: true,
+        scarfColor: '#e8dcc8',
+      });
+      // Seat flush on cushion top (y=0.45): hip bottom is local y=0.12*1.68=0.2016 -> group.y=0.25; shoes rest cleanly on footrest (y=0.254)
+      roomPerson.group.position.set(0, 0.25, 0);
+      deskChairGroup.add(roomPerson.group);
 
       // 3b. Tufted olive armchair angled gracefully over the rug
       const chairGroup = new THREE.Group();
@@ -1094,8 +1179,9 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       const globeMat = new THREE.MeshStandardMaterial({
         color: '#fff4de',
         emissive: '#ffd58f',
-        emissiveIntensity: 0.45,
+        emissiveIntensity: 1.05,
         roughness: 0.25,
+        toneMapped: false,
       });
       const fanGlobe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), globeMat);
       fanGlobe.position.y = -0.14;
@@ -1177,6 +1263,7 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
           ...lampHitTargets,
           ...fanHitTargets,
           ...windowHitTargets,
+          roomPerson.group,
           ...(wanderingCat.group.visible ? [wanderingCat.group] : []),
         ];
         const hits = raycaster.intersectObjects(all, true);
@@ -1193,6 +1280,12 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
         updatePointer(e);
 
+        const personHits = raycaster.intersectObject(roomPerson.group, true);
+        if (personHits.length > 0 && personHits[0].object.userData?.interactive === 'mini-person') {
+          roomPerson.triggerReact();
+          sound.playPersonGreet(0);
+          return;
+        }
         if (
           wanderingCat.group.visible &&
           raycaster.intersectObject(wanderingCat.group, true).length > 0
@@ -1224,9 +1317,16 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
       canvas.addEventListener('pointerdown', onPointerDown);
       canvas.addEventListener('pointerup', onPointerUp);
 
-      // Resize observer
+      // Resize observer + subtle selective bloom composer
+      const composer = createDioramaComposer(renderer, scene, camera, {
+        strength: 0.22,
+        radius: 0.4,
+        threshold: 0.9,
+      });
+
       const handleResize = () => {
         resizeDioramaRenderer(renderer, camera, container.clientWidth, container.clientHeight);
+        composer.resize(container.clientWidth, container.clientHeight);
       };
       handleResize();
       const resizeObserver = new ResizeObserver(handleResize);
@@ -1234,7 +1334,7 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
 
       const unsubscribeCat = subscribeCatHost((host) => {
         wanderingCat.group.visible = host === 'cutaway-room';
-        if (pausedRef.current) renderer.render(scene, camera);
+        if (pausedRef.current) composer.render();
       });
 
       // Animation state
@@ -1267,6 +1367,7 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         if (wanderingCat.group.visible) {
           wanderingCat.update(dt, simTime);
         }
+        roomPerson.update(dt, simTime);
 
         // Smooth exploded-view lerp
         currentExplode += (s.explode - currentExplode) * k;
@@ -1295,9 +1396,10 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         // Lamp toggle smooth response
         const targetLampLight = s.lampOn ? 2.65 : 0;
         deskLampLight.intensity += (targetLampLight - deskLampLight.intensity) * k;
-        lampShadeMat.emissiveIntensity += ((s.lampOn ? 0.85 : 0.03) - lampShadeMat.emissiveIntensity) * k;
-        globeMat.emissiveIntensity += ((s.lampOn ? 0.5 : 0.02) - globeMat.emissiveIntensity) * k;
-        bulbMat.color.setHex(s.lampOn ? 0xffe8a8 : 0x6b675c);
+        lampShadeMat.emissiveIntensity += ((s.lampOn ? 1.25 : 0.03) - lampShadeMat.emissiveIntensity) * k;
+        globeMat.emissiveIntensity += ((s.lampOn ? 1.05 : 0.02) - globeMat.emissiveIntensity) * k;
+        bulbMat.emissiveIntensity += ((s.lampOn ? 2.2 : 0.0) - bulbMat.emissiveIntensity) * k;
+        bulbMat.color.setHex(s.lampOn ? 0xfff2cc : 0x6b675c);
 
         // Spinning ceiling fan inertia
         const targetFanSpeed = s.fanOn ? 3.2 : 0;
@@ -1350,7 +1452,7 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         rimLight.intensity += (targetRimInt - rimLight.intensity) * k;
 
         controls.update();
-        renderer.render(scene, camera);
+        composer.render();
       };
 
       const tick = (now: number) => {
@@ -1407,7 +1509,7 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
           sound.setMuted(m);
           syncRainAudio();
         },
-        captureFrame: () => captureRendererFrame(renderer, scene, camera),
+        captureFrame: () => composer.captureFrame(),
         syncRainAudio,
       };
 
@@ -1422,6 +1524,8 @@ const CutawayRoomScene = forwardRef<SceneHandle, SceneProps>(
         controls.dispose();
         sound.dispose();
         soundRef.current = null;
+        walnutPBR.dispose();
+        composer.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);

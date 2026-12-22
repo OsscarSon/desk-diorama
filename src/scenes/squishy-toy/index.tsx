@@ -7,10 +7,10 @@ import {
   createDioramaRenderer,
   createGradientBackdropTexture,
   createSoftStudioEnv,
-  createWoodTexture,
   disposeThreeScene,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createPBRMaterialMaps, type PBRMapSet } from '../../utils/pbrTextures';
 import { DioramaSound } from '../../utils/sound';
 
 type SquishyShape = 'pudding' | 'mochi' | 'paw' | 'jelly';
@@ -753,10 +753,43 @@ function createSculptedDomeGeometry(
   return geo;
 }
 
+/**
+ * Inject soft view-dependent warm Fresnel subsurface rim glow into gummy/custard/mochi toys.
+ */
+function applyGummyRimSSS(
+  material: THREE.MeshPhysicalMaterial,
+  rimColorHex: string,
+  intensity: number,
+  power: number
+): void {
+  const rimColor = new THREE.Color(rimColorHex);
+  material.customProgramCacheKey = () => 'gummy-rim-sss-v1';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSssColor = { value: rimColor };
+    shader.uniforms.uSssIntensity = { value: intensity };
+    shader.uniforms.uSssPower = { value: power };
+    shader.fragmentShader =
+      `uniform vec3 uSssColor;\nuniform float uSssIntensity;\nuniform float uSssPower;\n` +
+      shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          vec3 sssViewDir = normalize( vViewPosition );
+          vec3 sssN = normalize( normal );
+          float sssFresnel = pow( clamp( 1.0 - max( dot( sssN, sssViewDir ), 0.0 ), 0.0, 1.0 ), uSssPower );
+          float sssBackWrap = clamp( dot( sssN, normalize( vec3( -0.3, 0.72, -0.5 ) ) ) * 0.5 + 0.5, 0.35, 1.0 );
+          totalEmissiveRadiance += uSssColor * ( sssFresnel * uSssIntensity * sssBackWrap );
+        }`
+      );
+  };
+  material.needsUpdate = true;
+}
+
 interface BuiltToy {
   group: THREE.Group;
   engine: SoftBodyEngine;
   hitMeshes: THREE.Object3D[];
+  mapSets?: PBRMapSet[];
 }
 
 function buildPuddingToy(): BuiltToy {
@@ -786,9 +819,14 @@ function buildPuddingToy(): BuiltToy {
     const s = (t - 0.85) / 0.15;
     return { r: lerp(1.94 + scallop, 0, s), y: lerp(0.31, 0.14, smoothstep(0, 0.55, s)) };
   });
+  const saucerMaps = createPBRMaterialMaps('ceramic-glaze', { repeatX: 2, repeatY: 2 });
   const saucerMat = new THREE.MeshPhysicalMaterial({
-    color: '#f7efe3',
-    roughness: 0.24,
+    color: '#fff9f1',
+    map: saucerMaps.map,
+    normalMap: saucerMaps.normalMap,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    roughnessMap: saucerMaps.roughnessMap,
+    roughness: 1.0,
     metalness: 0.0,
     clearcoat: 0.85,
     clearcoatRoughness: 0.12,
@@ -835,8 +873,8 @@ function buildPuddingToy(): BuiltToy {
   const finial = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), brassMat);
   finial.position.set(0.55, 0.01, 0);
   spoon.add(finial);
-  spoon.position.set(1.52, 0.33, 1.08);
-  spoon.rotation.set(0.08, -0.78, -0.1);
+  spoon.position.set(2.08, 0.055, 1.56);
+  spoon.rotation.set(0.0, 0.62, 0.0);
   group.add(spoon);
 
   // 2. Fluted custard pudding body (primary soft-body mesh)
@@ -894,6 +932,7 @@ function buildPuddingToy(): BuiltToy {
     clearcoatRoughness: 0.14,
     envMapIntensity: 1.15,
   });
+  applyGummyRimSSS(puddingMat, '#ffb948', 0.34, 2.6);
 
   const puddingMesh = new THREE.Mesh(puddingGeo, puddingMat);
   puddingMesh.castShadow = true;
@@ -1036,7 +1075,7 @@ function buildPuddingToy(): BuiltToy {
   group.add(topper);
   engine.addSurfaceAnchor(topper);
 
-  return { group, engine, hitMeshes };
+  return { group, engine, hitMeshes, mapSets: [saucerMaps] };
 }
 
 function buildMochiToy(): BuiltToy {
@@ -1122,6 +1161,7 @@ function buildMochiToy(): BuiltToy {
     clearcoatRoughness: 0.55,
     envMapIntensity: 0.9,
   });
+  applyGummyRimSSS(mochiMat, '#ff9fb8', 0.24, 2.4);
 
   const mochiMesh = new THREE.Mesh(mochiGeo, mochiMat);
   mochiMesh.castShadow = true;
@@ -1324,6 +1364,7 @@ function buildPawToy(): BuiltToy {
     clearcoatRoughness: 0.14,
     envMapIntensity: 1.2,
   });
+  applyGummyRimSSS(pawMat, '#ffcbd8', 0.28, 2.5);
 
   const pawMesh = new THREE.Mesh(pawGeo, pawMat);
   pawMesh.castShadow = true;
@@ -1475,6 +1516,7 @@ function buildJellyToy(): BuiltToy {
     opacity: 0.84,
     envMapIntensity: 1.65,
   });
+  applyGummyRimSSS(jellyMat, '#ff8d5c', 0.42, 2.2);
 
   const jellyMesh = new THREE.Mesh(jellyGeo, jellyMat);
   jellyMesh.castShadow = true;
@@ -1809,12 +1851,14 @@ const SquishyToyScene = forwardRef<SceneHandle, SceneProps>(
       fillLight.position.set(-3.2, 2.2, 3.8);
       scene.add(fillLight);
 
-      // Warm dark walnut café tabletop
-      const woodTex = createWoodTexture(256, '#4a3428', '#2a1c14');
-      woodTex.repeat.set(3, 3);
+      // Warm dark walnut café tabletop (PBR multi-map)
+      const walnutMaps = createPBRMaterialMaps('walnut', { repeatX: 3, repeatY: 3 });
       const tableMat = new THREE.MeshStandardMaterial({
-        map: woodTex,
-        roughness: 0.56,
+        map: walnutMaps.map,
+        normalMap: walnutMaps.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: walnutMaps.roughnessMap,
+        roughness: 1.0,
         metalness: 0.05,
         envMapIntensity: 0.85,
       });
@@ -1876,6 +1920,7 @@ const SquishyToyScene = forwardRef<SceneHandle, SceneProps>(
       const mountToy = (shape: SquishyShape) => {
         if (toyRef.current) {
           toyRoot.remove(toyRef.current.group);
+          toyRef.current.mapSets?.forEach((ms) => ms.dispose());
           disposeGroup(toyRef.current.group);
           toyRef.current = null;
         }
@@ -2096,9 +2141,11 @@ const SquishyToyScene = forwardRef<SceneHandle, SceneProps>(
         soundRef.current = null;
         if (toyRef.current) {
           toyRoot.remove(toyRef.current.group);
+          toyRef.current.mapSets?.forEach((ms) => ms.dispose());
           disposeGroup(toyRef.current.group);
           toyRef.current = null;
         }
+        walnutMaps.dispose();
         disposeThreeScene(scene, renderer);
         if (canvas.parentNode === container) {
           container.removeChild(canvas);

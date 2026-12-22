@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
-  captureRendererFrame,
   createDioramaRenderer,
   createGradientBackdropTexture,
   createGrainTexture,
@@ -11,6 +10,9 @@ import {
   getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createDioramaComposer } from '../../utils/postFX';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson, type MiniPersonHandle } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 
 type ColorMode = 'mediterranean' | 'coastal-white' | 'autumn-brick' | 'auto-cycle';
@@ -307,8 +309,8 @@ const TIME_PRESETS: Record<TimeOfDay, TimePreset> = {
     rimColor: '#6992b3',
     rimIntensity: 0.65,
     windowEmissive: '#ffbe66',
-    windowEmissiveIntensity: 1.95,
-    lanternEmissiveIntensity: 2.8,
+    windowEmissiveIntensity: 1.85,
+    lanternEmissiveIntensity: 2.45,
     exposure: 1.12,
   },
 };
@@ -677,6 +679,12 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       controls.update();
 
       resizeDioramaRenderer(renderer, camera, width, height);
+      const composer = createDioramaComposer(renderer, scene, camera, {
+        strength: 0.22,
+        radius: 0.4,
+        threshold: 0.92,
+      });
+      const renderScene = () => composer.render();
 
       // Fog & initial sky backdrop
       const fog = new THREE.FogExp2(TIME_PRESETS[timeOfDayRef.current].fogColor, TIME_PRESETS[timeOfDayRef.current].fogDensity);
@@ -709,7 +717,8 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       rimLight.position.set(12, 6, -12);
       scene.add(rimLight);
 
-      // Subtle procedural plaster grain texture
+      // Subtle procedural plaster stucco PBR maps + grain textures
+      const stuccoMaps = createPBRMaterialMaps('plaster-stucco', { repeatX: 1, repeatY: 1 });
       const plasterGrain = createGrainTexture(128, '#ffffff', 14);
       plasterGrain.repeat.set(1, 1);
 
@@ -913,12 +922,14 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         emissiveIntensity: TIME_PRESETS[timeOfDayRef.current].windowEmissiveIntensity,
         roughness: 0.25,
         metalness: 0.15,
+        toneMapped: false,
       });
       const lanternMat = new THREE.MeshStandardMaterial({
         color: '#ffe4ad',
         emissive: new THREE.Color('#ffbe66'),
         emissiveIntensity: TIME_PRESETS[timeOfDayRef.current].lanternEmissiveIntensity,
         roughness: 0.2,
+        toneMapped: false,
       });
       const roofMat = new THREE.MeshStandardMaterial({
         color: ROOF_COLORS.mediterranean,
@@ -943,8 +954,11 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         (hex) =>
           new THREE.MeshStandardMaterial({
             color: hex,
-            map: plasterGrain,
-            roughness: 0.88,
+            map: stuccoMaps.map,
+            normalMap: stuccoMaps.normalMap,
+            normalScale: new THREE.Vector2(0.32, 0.32),
+            roughnessMap: stuccoMaps.roughnessMap,
+            roughness: 1.0,
             metalness: 0.02,
           })
       );
@@ -978,6 +992,157 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       let autoCycleIdx = 1;
       let townSeed = 2026;
       let simTime = 0;
+
+      // 3 cheerful seaside townsfolk anchored dynamically on exposed walkable quay terraces (y = 0)
+      interface TownsfolkSlot {
+        id: string;
+        handle: MiniPersonHandle;
+        anchorKey: string | null;
+        baseYaw: number;
+      }
+      const townsfolkGroup = new THREE.Group();
+      scene.add(townsfolkGroup);
+      const townsfolk: TownsfolkSlot[] = [
+        {
+          id: 'town-coral',
+          handle: createMiniPerson({
+            id: 'town-coral',
+            pose: 'walk',
+            scale: 0.4,
+            outfitColor: '#e06b5c',
+            pantsColor: '#3a4a5e',
+            hairColor: '#3b2820',
+            hairStyle: 'bob',
+            scarfColor: '#f4e6cf',
+            emoteColor: '#ff96a8',
+          }),
+          anchorKey: null,
+          baseYaw: 0.55,
+        },
+        {
+          id: 'town-sailor',
+          handle: createMiniPerson({
+            id: 'town-sailor',
+            pose: 'stand-station',
+            scale: 0.42,
+            outfitColor: '#253b5e',
+            pantsColor: '#e6e2d8',
+            hairColor: '#231c18',
+            hairStyle: 'short',
+            hat: 'peaked-cap',
+            hatColor: '#f4f2ec',
+            scarfColor: '#c94a44',
+            emoteColor: '#ffd478',
+          }),
+          anchorKey: null,
+          baseYaw: -0.62,
+        },
+        {
+          id: 'town-sunlit',
+          handle: createMiniPerson({
+            id: 'town-sunlit',
+            pose: 'stand-shop',
+            scale: 0.38,
+            outfitColor: '#f0c44d',
+            pantsColor: '#e8b63a',
+            hairColor: '#5a3a22',
+            hairStyle: 'ponytail',
+            hat: 'straw-hat',
+            hatColor: '#e8cb8e',
+            prop: 'coffee',
+            emoteColor: '#ffe082',
+          }),
+          anchorKey: null,
+          baseYaw: 0.2,
+        },
+      ];
+      for (const tf of townsfolk) {
+        tf.handle.group.visible = false;
+        tf.handle.group.rotation.y = tf.baseYaw;
+        townsfolkGroup.add(tf.handle.group);
+      }
+      const SEAWALL_TOP_Y = CELL_HEIGHT * 0.94 + 0.055; // exact cap mesh top
+
+      const reanchorTownsfolk = () => {
+        const candidates: Array<{
+          key: string;
+          cell: CellData;
+          offsetX: number;
+          offsetZ: number;
+          score: number;
+        }> = [];
+        cells.forEach((cell) => {
+          if (cell.y !== 0) return;
+          if (cells.has(cellKey(cell.x, 1, cell.z))) return;
+          const nXPos = cells.has(cellKey(cell.x + 1, 0, cell.z));
+          const nXNeg = cells.has(cellKey(cell.x - 1, 0, cell.z));
+          const nZPos = cells.has(cellKey(cell.x, 0, cell.z + 1));
+          const nZNeg = cells.has(cellKey(cell.x, 0, cell.z - 1));
+          const neighborCount =
+            (nXPos ? 1 : 0) + (nXNeg ? 1 : 0) + (nZPos ? 1 : 0) + (nZNeg ? 1 : 0);
+          // Steer clear of outer corner bollards/cypress pots on exposed quay corners
+          let offsetX = 0;
+          let offsetZ = 0;
+          if (neighborCount <= 2) {
+            const bx = !nXPos ? 0.36 : !nXNeg ? -0.36 : 0;
+            const bz = !nZPos ? 0.36 : !nZNeg ? -0.36 : 0;
+            offsetX = -bx * 0.42;
+            offsetZ = -bz * 0.42;
+          }
+          // Prefer sunny front-facing quay terraces
+          const score = cell.z * 1.4 - Math.abs(cell.x - HALF_GRID) * 0.35 + (neighborCount <= 2 ? 0.5 : 0);
+          candidates.push({
+            key: cellKey(cell.x, 0, cell.z),
+            cell,
+            offsetX,
+            offsetZ,
+            score,
+          });
+        });
+
+        candidates.sort((a, b) => b.score - a.score);
+        const chosen: typeof candidates = [];
+        const usedKeys = new Set<string>();
+
+        // Pass 1: pick well-separated promenade terraces
+        for (const c of candidates) {
+          if (chosen.length >= townsfolk.length) break;
+          const tooClose = chosen.some(
+            (other) => Math.hypot(c.cell.x - other.cell.x, c.cell.z - other.cell.z) < 1.6
+          );
+          if (!tooClose) {
+            chosen.push(c);
+            usedKeys.add(c.key);
+          }
+        }
+        // Pass 2: fill remaining from any other exposed quay terraces
+        for (const c of candidates) {
+          if (chosen.length >= townsfolk.length) break;
+          if (!usedKeys.has(c.key)) {
+            chosen.push(c);
+            usedKeys.add(c.key);
+          }
+        }
+
+        for (let i = 0; i < townsfolk.length; i++) {
+          const tf = townsfolk[i];
+          const pick = chosen[i];
+          if (!pick) {
+            tf.anchorKey = null;
+            tf.handle.group.visible = false;
+            continue;
+          }
+          tf.anchorKey = pick.key;
+          const wp = gridToWorld(pick.cell.x, 0, pick.cell.z);
+          tf.handle.group.position.set(
+            wp.x + pick.offsetX,
+            wp.y + SEAWALL_TOP_Y,
+            wp.z + pick.offsetZ
+          );
+          tf.handle.group.rotation.y = tf.baseYaw + (hashCell(pick.cell.x, 0, pick.cell.z, 7) - 0.5) * 0.6;
+          tf.handle.group.visible = pick.cell.springScale >= 0.8;
+        }
+      };
 
       // Zero-GC pooled chimney smoke puff sprites (lives outside townGroup so rebuilds never reallocate)
       const smokeGroup = new THREE.Group();
@@ -1379,6 +1544,8 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
           smokePool[i].active = false;
           smokePool[i].sprite.visible = false;
         }
+
+        reanchorTownsfolk();
       };
 
       const applyPalette = (mode: ColorMode) => {
@@ -1509,7 +1676,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         rebuildTownMeshes();
         saveTownToStorage();
         if (pausedRef.current) {
-          renderer.render(scene, camera);
+          renderScene();
         }
       };
       resetCameraRef.current = () => {
@@ -1517,7 +1684,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         controls.target.copy(defaultTarget);
         controls.update();
       };
-      captureRef.current = () => captureRendererFrame(renderer, scene, camera);
+      captureRef.current = () => composer.captureFrame();
 
       // Raycasting & hover preview
       const raycaster = new THREE.Raycaster();
@@ -1528,7 +1695,30 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       let hoveredBuildCell: { x: number; y: number; z: number } | null = null;
       let hoveredDemolishCell: { x: number; y: number; z: number } | null = null;
 
+      const pickPersonIndex = (clientX: number, clientY: number): number => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const targets = townsfolk
+          .filter((tf) => tf.handle.group.visible)
+          .map((tf) => tf.handle.group);
+        if (targets.length === 0) return -1;
+        const hits = raycaster.intersectObjects(targets, true);
+        if (hits.length === 0) return -1;
+        const hitObj = hits[0].object;
+        if (hitObj.userData?.interactive !== 'mini-person') return -1;
+        const pid = hitObj.userData.personId as string | undefined;
+        return townsfolk.findIndex((tf) => tf.id === pid);
+      };
+
       const updateHover = (clientX: number, clientY: number) => {
+        if (pickPersonIndex(clientX, clientY) >= 0) {
+          hoveredBuildCell = null;
+          hoveredDemolishCell = null;
+          ghostGroup.visible = false;
+          return;
+        }
         const rect = renderer.domElement.getBoundingClientRect();
         pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -1648,6 +1838,15 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         const dist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
         if (dist >= 5) return; // drag orbit, not click
 
+        if (e.button === 0) {
+          const pIdx = pickPersonIndex(e.clientX, e.clientY);
+          if (pIdx >= 0) {
+            townsfolk[pIdx].handle.triggerReact();
+            sound.playPersonGreet(pIdx);
+            return;
+          }
+        }
+
         updateHover(e.clientX, e.clientY);
         if (e.button === 2) {
           if (hoveredDemolishCell) {
@@ -1688,6 +1887,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         const h = container.clientHeight;
         if (w > 0 && h > 0) {
           resizeDioramaRenderer(renderer, camera, w, h);
+          composer.resize(w, h);
         }
       });
       ro.observe(container);
@@ -1782,8 +1982,20 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
           g.leftWing.rotation.z = -flap;
         }
 
+        // Update townsfolk idle/react animations & sync visibility with spring pop-in
+        for (const tf of townsfolk) {
+          if (tf.anchorKey) {
+            const anchorCell = cells.get(tf.anchorKey);
+            const show = !!anchorCell && anchorCell.springScale >= 0.8;
+            tf.handle.group.visible = show;
+            if (show) {
+              tf.handle.update(dt, simTime);
+            }
+          }
+        }
+
         controls.update();
-        renderer.render(scene, camera);
+        renderScene();
       };
 
       const setLoopPaused = (nextPaused: boolean) => {
@@ -1794,7 +2006,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
             rafId = 0;
           }
           // Render once so paused state is crisp
-          renderer.render(scene, camera);
+          renderScene();
         } else if (!isRunning) {
           isRunning = true;
           lastTime = performance.now();
@@ -1805,14 +2017,14 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       setLoopPausedRef.current = setLoopPaused;
 
       // Initial render (and start loop if not paused)
-      renderer.render(scene, camera);
+      renderScene();
       if (isRunning) {
         rafId = requestAnimationFrame(animate);
       }
 
       const onControlsChange = () => {
         if (!isRunning) {
-          renderer.render(scene, camera);
+          renderScene();
         }
       };
       controls.addEventListener('change', onControlsChange);
@@ -1841,6 +2053,8 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         for (const g of Object.values(sharedGeos)) {
           g.dispose();
         }
+        stuccoMaps.dispose();
+        composer.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);

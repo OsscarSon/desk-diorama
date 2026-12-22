@@ -10,6 +10,7 @@ import {
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import { createMiniPerson, type MiniPersonHandle } from '../../utils/miniPeople';
 import {
   createMiniOrangeCat,
   getCatHostScene,
@@ -1632,6 +1633,149 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         if (stateRef.current.paused) renderFrame();
       });
 
+      // === Up to 3 Tiny Islanders anchored on placed 'cottage' or 'forest' hexes ===
+      interface IslanderSlot {
+        id: string;
+        handle: MiniPersonHandle;
+        anchorKey: string | null;
+        localX: number;
+        localY: number;
+        localZ: number;
+        baseYaw: number;
+      }
+      const islanders: IslanderSlot[] = [
+        {
+          id: 'island-gardener',
+          handle: createMiniPerson({
+            id: 'island-gardener',
+            pose: 'stand-shop',
+            scale: 0.35,
+            outfitColor: '#d96b4f',
+            pantsColor: '#3f4a56',
+            hairColor: '#38271e',
+            hairStyle: 'bob',
+            hat: 'straw-hat',
+            hatColor: '#e8cc8e',
+            emoteColor: '#ffd478',
+          }),
+          anchorKey: null,
+          localX: 0,
+          localY: TILE_TOP_Y,
+          localZ: 0,
+          baseYaw: 0.45,
+        },
+        {
+          id: 'island-explorer',
+          handle: createMiniPerson({
+            id: 'island-explorer',
+            pose: 'walk',
+            scale: 0.36,
+            outfitColor: '#3f7ea6',
+            pantsColor: '#333c47',
+            hairColor: '#261e1a',
+            hairStyle: 'short',
+            scarfColor: '#f2e0ba',
+            prop: 'flag',
+            emoteColor: '#8ce6b8',
+          }),
+          anchorKey: null,
+          localX: 0,
+          localY: TILE_TOP_Y,
+          localZ: 0,
+          baseYaw: -0.5,
+        },
+        {
+          id: 'island-baker',
+          handle: createMiniPerson({
+            id: 'island-baker',
+            pose: 'stand-station',
+            scale: 0.34,
+            outfitColor: '#e8b648',
+            pantsColor: '#5c4636',
+            hairColor: '#4d3222',
+            hairStyle: 'ponytail',
+            apronColor: '#f5efe2',
+            emoteColor: '#ff96a8',
+          }),
+          anchorKey: null,
+          localX: 0,
+          localY: TILE_TOP_Y,
+          localZ: 0,
+          baseYaw: 0.25,
+        },
+      ];
+      for (const isl of islanders) {
+        isl.handle.group.visible = false;
+        isl.handle.group.rotation.y = isl.baseYaw;
+        islandGroup.add(isl.handle.group);
+      }
+
+      const reanchorIslanders = () => {
+        const cottageSlots: SlotData[] = [];
+        const forestSlots: SlotData[] = [];
+        for (const slot of slots.values()) {
+          if (slot.type === 'cottage') cottageSlots.push(slot);
+          else if (slot.type === 'forest') forestSlots.push(slot);
+        }
+        // Prefer outer ring cottages/forests slightly before (0,0) so the orange cat keeps center stage
+        const sortSlots = (arr: SlotData[]) =>
+          arr.sort((a, b) => {
+            const aCenter = a.q === 0 && a.r === 0 ? 1 : 0;
+            const bCenter = b.q === 0 && b.r === 0 ? 1 : 0;
+            if (aCenter !== bCenter) return aCenter - bCenter;
+            return a.key.localeCompare(b.key);
+          });
+        sortSlots(cottageSlots);
+        sortSlots(forestSlots);
+
+        const pickedSlots = [...cottageSlots, ...forestSlots].slice(0, islanders.length);
+        for (let i = 0; i < islanders.length; i++) {
+          const isl = islanders[i];
+          const slot = pickedSlots[i];
+          if (!slot) {
+            isl.anchorKey = null;
+            isl.handle.group.visible = false;
+            continue;
+          }
+          isl.anchorKey = slot.key;
+          if (slot.type === 'cottage') {
+            let adjCottages = 0;
+            for (const [dq, dr] of AXIAL_DIRS) {
+              if (slots.get(axialKey(slot.q + dq, slot.r + dr))?.type === 'cottage') {
+                adjCottages++;
+              }
+            }
+            const isCenter = slot.q === 0 && slot.r === 0;
+            if (isCenter) {
+              isl.localX = 0.34;
+              isl.localZ = 0.32;
+            } else if (adjCottages >= 2) {
+              isl.localX = -0.34;
+              isl.localZ = 0.28;
+            } else if (adjCottages === 1) {
+              isl.localX = -0.26;
+              isl.localZ = 0.32;
+            } else {
+              isl.localX = 0.26;
+              isl.localZ = 0.32;
+            }
+            isl.localY = TILE_TOP_Y + 0.035; // exact cobblestone courtyard top
+          } else {
+            // Clearing near front edge of forest hex
+            isl.localX = 0.0;
+            isl.localZ = 0.56;
+            isl.localY = TILE_TOP_Y;
+          }
+          isl.handle.group.position.set(
+            slot.x + isl.localX,
+            isl.localY + slot.animY,
+            slot.z + isl.localZ
+          );
+          isl.handle.group.rotation.y = isl.baseYaw + Math.sin(slot.seed) * 0.4;
+          isl.handle.group.visible = slot.animDelay <= 0;
+        }
+      };
+
       const updateCatPerch = () => {
         const centerSlot = slots.get('0,0');
         if (!centerSlot) return;
@@ -1864,6 +2008,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           }
         }
         sound.playPentatonicChime(placedCount++);
+        reanchorIslanders();
         saveState();
       };
 
@@ -1886,6 +2031,23 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         return key ? slots.get(key) ?? null : null;
       };
 
+      const pickIslanderIndex = (clientX: number, clientY: number): number => {
+        const rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        const targets = islanders
+          .filter((isl) => isl.handle.group.visible)
+          .map((isl) => isl.handle.group);
+        if (targets.length === 0) return -1;
+        const hits = raycaster.intersectObjects(targets, true);
+        if (hits.length === 0) return -1;
+        const obj = hits[0].object;
+        if (obj.userData?.interactive !== 'mini-person') return -1;
+        const pid = obj.userData.personId as string | undefined;
+        return islanders.findIndex((isl) => isl.id === pid);
+      };
+
       const pickCat = (clientX: number, clientY: number): boolean => {
         if (!miniCat.group.visible) return false;
         const rect = canvas.getBoundingClientRect();
@@ -1897,7 +2059,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       };
 
       const onPointerMove = (e: PointerEvent) => {
-        if (pickCat(e.clientX, e.clientY)) {
+        if (pickIslanderIndex(e.clientX, e.clientY) >= 0 || pickCat(e.clientX, e.clientY)) {
           hoveredSlot = null;
           cursorMesh.visible = false;
           canvas.style.cursor = 'pointer';
@@ -1930,6 +2092,15 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         const moveDist = Math.hypot(e.clientX - downX, e.clientY - downY);
         downButton = -1;
         if (moveDist > 6) return; // user was orbiting camera
+
+        if (e.button === 0) {
+          const islIdx = pickIslanderIndex(e.clientX, e.clientY);
+          if (islIdx >= 0) {
+            islanders[islIdx].handle.triggerReact();
+            sound.playPersonGreet(islIdx);
+            return;
+          }
+        }
 
         if (e.button === 0 && !catLeaving && pickCat(e.clientX, e.clientY)) {
           catLeaving = true;
@@ -1969,6 +2140,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           slot.type = nextType;
           rebuildTile(slot, true, 0);
           refreshNeighbors(slot);
+          reanchorIslanders();
           placedCount++;
           sound.playPentatonicChime(slot.q + slot.r + placedCount);
           cursorMesh.position.y = TILE_TOP_Y + 0.065;
@@ -1979,6 +2151,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             slot.type = null;
             rebuildTile(slot, false);
             refreshNeighbors(slot);
+            reanchorIslanders();
             sound.playWoodPop(slot.q - slot.r);
             cursorMesh.position.y = 0.12;
             saveState();
@@ -2057,6 +2230,12 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
                 slot.animVelY = Math.max(slot.animVelY, 1.85);
                 slot.animVelScale = Math.max(slot.animVelScale, 1.2);
                 spawnTilePulse(slot);
+                // Any islander standing on this hex waves/dances gently to the melody!
+                for (const isl of islanders) {
+                  if (isl.anchorKey === slot.key && isl.handle.group.visible) {
+                    isl.handle.triggerGesture();
+                  }
+                }
                 if (notesPlayedThisTick < 3) {
                   sound.playMusicBoxNote(slot.type, slot.ring);
                   notesPlayedThisTick++;
@@ -2085,6 +2264,26 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         updateCatPerch();
         if (miniCat.group.visible) {
           miniCat.update(dt, elapsed);
+        }
+
+        // Sync tiny islanders with tile spring bounce & update idle/wave/react animation
+        for (const isl of islanders) {
+          if (!isl.anchorKey) continue;
+          const slot = slots.get(isl.anchorKey);
+          if (!slot || (slot.type !== 'cottage' && slot.type !== 'forest')) {
+            isl.handle.group.visible = false;
+            continue;
+          }
+          const visible = slot.animDelay <= 0;
+          isl.handle.group.visible = visible;
+          if (visible) {
+            isl.handle.group.position.set(
+              slot.x + isl.localX,
+              isl.localY + slot.animY,
+              slot.z + isl.localZ
+            );
+            isl.handle.update(dt, elapsed);
+          }
         }
 
         // Spring-damped tile drop animations + cottage smoke puffs
@@ -2217,6 +2416,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           }
           applyTheme();
           updateCatPerch();
+          reanchorIslanders();
           saveState();
           renderFrame();
         } catch {
@@ -2245,6 +2445,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         autoIndex = 0;
         seedStarterVillage();
         updateCatPerch();
+        reanchorIslanders();
         saveState();
         camera.position.set(0.2, 10.6, 13.8);
         controls.target.set(0, 0.1, 0);
@@ -2287,6 +2488,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       observer.observe(container);
 
       updateCatPerch();
+      reanchorIslanders();
       renderFrame();
       if (!stateRef.current.paused) startLoop();
 

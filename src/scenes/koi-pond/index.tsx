@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
-  captureRendererFrame,
   createDioramaRenderer,
   createGradientBackdropTexture,
   createGrainTexture,
@@ -11,6 +10,9 @@ import {
   disposeThreeScene,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createDioramaComposer } from '../../utils/postFX';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 
 type PondMood = 'jade' | 'autumn' | 'moonlight';
@@ -695,6 +697,12 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
       const defaultTarget = new THREE.Vector3(-0.35, -0.05, 0.15);
       camera.position.copy(defaultCamPos);
 
+      const composer = createDioramaComposer(renderer, scene, camera, {
+        strength: 0.22,
+        radius: 0.4,
+        threshold: 0.88,
+      });
+
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.target.copy(defaultTarget);
       controls.enableDamping = true;
@@ -918,16 +926,23 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
       }
 
       // Sculpted dark mossy river-stone rim border
+      const cobbleMaps = createPBRMaterialMaps('stone-cobble', { repeatX: 2, repeatY: 2 });
       const rimMatDark = new THREE.MeshStandardMaterial({
-        map: stoneGrain,
-        color: 0x454a4d,
-        roughness: 0.86,
+        map: cobbleMaps.map,
+        normalMap: cobbleMaps.normalMap,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughnessMap: cobbleMaps.roughnessMap,
+        color: 0x5c6266,
+        roughness: 1.0,
         metalness: 0.04,
       });
       const rimMatMid = new THREE.MeshStandardMaterial({
-        map: stoneGrain,
-        color: 0x565b59,
-        roughness: 0.82,
+        map: cobbleMaps.map,
+        normalMap: cobbleMaps.normalMap,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughnessMap: cobbleMaps.roughnessMap,
+        color: 0x707672,
+        roughness: 1.0,
         metalness: 0.04,
       });
       const mossMat = new THREE.MeshStandardMaterial({
@@ -962,9 +977,15 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
       const mossCapGeo = new THREE.SphereGeometry(0.32, 12, 8);
       mossCapGeo.scale(1.1, 0.3, 0.95);
 
+      const deckAngle = -0.34;
       const rimCount = 46;
       for (let i = 0; i < rimCount; i++) {
         const a = (i / rimCount) * Math.PI * 2 + (seededRand(randS) - 0.5) * 0.04;
+        // Leave clear opening at back-right pond edge for the cedar viewing deck
+        let aDiff = a - deckAngle;
+        while (aDiff > Math.PI) aDiff -= Math.PI * 2;
+        while (aDiff < -Math.PI) aDiff += Math.PI * 2;
+        if (Math.abs(aDiff) < 0.22) continue;
         const r = pondRadiusAt(a) + 0.12 + (seededRand(randS) - 0.5) * 0.24;
         const geo = rockGeos[i % rockGeos.length];
         const rock = new THREE.Mesh(geo, i % 2 === 0 ? rimMatDark : rimMatMid);
@@ -1063,9 +1084,12 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
       lanternGroup.position.set(4.1, 0.18, -3.55);
       lanternGroup.rotation.y = -0.58;
       const lStoneMat = new THREE.MeshStandardMaterial({
-        map: stoneGrain,
-        color: 0x73756f,
-        roughness: 0.9,
+        map: cobbleMaps.map,
+        normalMap: cobbleMaps.normalMap,
+        normalScale: new THREE.Vector2(0.82, 0.82),
+        roughnessMap: cobbleMaps.roughnessMap,
+        color: 0x8d9088,
+        roughness: 1.0,
         metalness: 0.04,
       });
       // Base pedestal legs (3 gentle legs)
@@ -1089,8 +1113,10 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
       const lanternCoreMat = new THREE.MeshStandardMaterial({
         color: 0xfff0c4,
         emissive: 0xffb347,
-        emissiveIntensity: 1.5,
-        roughness: 0.45,
+        emissiveIntensity:
+          moodRef.current === 'moonlight' ? 2.6 : moodRef.current === 'autumn' ? 2.1 : 1.6,
+        roughness: 0.4,
+        toneMapped: false,
       });
       const lCore = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.34, 6), lanternCoreMat);
       lCore.position.y = 0.72;
@@ -1119,6 +1145,85 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
       const lanternLight = new THREE.PointLight(0xffb454, initPreset.lanternIntensity, 7.5, 1.6);
       lanternLight.position.set(4.1, 0.92, -3.55);
       scene.add(lanternLight);
+
+      // Serene flat cedar viewing deck (engawa) tucked cleanly at back-right pond edge
+      const deckRadius = pondRadiusAt(deckAngle) + 0.42;
+      const deckX = Math.cos(deckAngle) * deckRadius;
+      const deckZ = Math.sin(deckAngle) * deckRadius;
+      const deckGroup = new THREE.Group();
+      deckGroup.position.set(deckX, 0, deckZ);
+      deckGroup.rotation.y = Math.atan2(-deckX, -deckZ); // local +Z faces pond center (0, 0)
+
+      const cedarMat = new THREE.MeshStandardMaterial({
+        color: 0x8a5d3b,
+        roughness: 0.78,
+        metalness: 0.04,
+      });
+      const darkBeamMat = new THREE.MeshStandardMaterial({
+        color: 0x4b3322,
+        roughness: 0.86,
+        metalness: 0.04,
+      });
+      const cushionMat = new THREE.MeshStandardMaterial({
+        color: 0xc29c74,
+        roughness: 0.92,
+        metalness: 0.0,
+      });
+
+      // Support beams resting firmly into the slate apron (y = 0.08)
+      for (const bx of [-0.72, 0.72]) {
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.32), darkBeamMat);
+        beam.position.set(bx, 0.14, -0.05);
+        beam.castShadow = true;
+        beam.receiveShadow = true;
+        deckGroup.add(beam);
+      }
+
+      // Slatted cedar deck planks (top surface y = 0.26, local Z in [-0.75, +0.75])
+      const plankCount = 7;
+      const plankDepth = 1.5 / plankCount;
+      for (let i = 0; i < plankCount; i++) {
+        const plank = new THREE.Mesh(
+          new THREE.BoxGeometry(1.92, 0.045, plankDepth - 0.022),
+          cedarMat
+        );
+        plank.position.set(0, 0.2375, -0.75 + plankDepth * (i + 0.5));
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        deckGroup.add(plank);
+      }
+
+      // Mossy corner stone accent flanking the deck's rear edge
+      const stepStone = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.08, 0.42), rimMatMid);
+      stepStone.position.set(0, 0.11, -0.98);
+      stepStone.castShadow = true;
+      stepStone.receiveShadow = true;
+      deckGroup.add(stepStone);
+
+      // Woven zabuton cushion pad (top y = 0.305)
+      const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.045, 0.42), cushionMat);
+      cushion.position.set(0, 0.2825, 0.52);
+      cushion.castShadow = true;
+      cushion.receiveShadow = true;
+      deckGroup.add(cushion);
+
+      // Pondside Viewer seated calmly facing the koi pond
+      const viewerScale = 0.92;
+      const pondViewer = createMiniPerson({
+        id: 'pond-viewer',
+        label: 'Pondside Viewer',
+        pose: 'sit-chill',
+        scale: viewerScale,
+        outfitColor: '#4e6c78',
+        pantsColor: '#2d3b44',
+        scarfColor: '#d8b498',
+        hairStyle: 'bun',
+      });
+      // Thigh underside sits flush on cushion top (y = 0.305); legs hang cleanly past front edge (z = 0.75)
+      pondViewer.group.position.set(0, 0.305 - 0.12 * viewerScale, 0.65);
+      deckGroup.add(pondViewer.group);
+
+      scene.add(deckGroup);
 
       // Subtle translucent reflective top water surface with ripples GLSL shader
       const waterShape = createPondShape(0.0, 96);
@@ -1229,7 +1334,7 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
             lRefl = max(0.0, lRefl);
 
             vec3 col = mix(tint, uReflectSky, fresnel * 0.56);
-            col += uSpecColor * (spec + broadSpec);
+            col += uSpecColor * (spec * 1.65 + broadSpec);
             col += vec3(0.86, 0.93, 1.0) * moonDisc;
             col += vec3(1.0, 0.72, 0.34) * lRefl * 0.48;
             col += mix(uReflectSky, uSpecColor, 0.65) * ringHighlight * 0.42;
@@ -1670,8 +1775,11 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
           spawnRipple(px, pz, 0.85);
           spawned++;
         }
-        if (spawned > 0 && playAudio && !mutedRef.current) {
-          sound.playWaterPlop();
+        if (spawned > 0) {
+          pondViewer.triggerGesture();
+          if (playAudio && !mutedRef.current) {
+            sound.playWaterPlop();
+          }
         }
       };
 
@@ -1700,7 +1808,7 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
         rimLight.color.setHex(p.rimColor);
         rimLight.intensity = p.rimIntensity;
         lanternLight.intensity = p.lanternIntensity;
-        lanternCoreMat.emissiveIntensity = mood === 'moonlight' ? 2.8 : mood === 'autumn' ? 1.9 : 1.1;
+        lanternCoreMat.emissiveIntensity = mood === 'moonlight' ? 2.6 : mood === 'autumn' ? 2.1 : 1.6;
 
         bedUniforms.uCausticColor.value.copy(p.causticColor);
         bedUniforms.uCausticStrength.value = p.causticStrength;
@@ -1753,6 +1861,12 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
         pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
+        const hitsViewer = raycaster.intersectObject(pondViewer.group, true);
+        if (hitsViewer.length > 0 && hitsViewer[0].object.userData.interactive === 'mini-person') {
+          pondViewer.triggerReact();
+          sound.playPersonGreet(0);
+          return;
+        }
         const hits = raycaster.intersectObject(pickPlane, false);
         if (hits.length > 0) {
           const pt = hits[0].point;
@@ -1773,6 +1887,7 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
           container.clientWidth,
           container.clientHeight
         );
+        composer.resize(container.clientWidth, container.clientHeight);
       };
       updateSize();
       const ro = new ResizeObserver(updateSize);
@@ -1787,11 +1902,12 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
 
       const renderOnce = () => {
         controls.update();
-        renderer.render(scene, camera);
+        composer.render();
       };
 
       const step = (dt: number) => {
         simTime += dt;
+        pondViewer.update(dt, simTime);
         bedUniforms.uTime.value = simTime;
         waterUniforms.uTime.value = simTime;
 
@@ -2052,7 +2168,7 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
           }
         },
         setMuted: (m: boolean) => sound.setMuted(m),
-        captureFrame: () => captureRendererFrame(renderer, scene, camera),
+        captureFrame: () => composer.captureFrame(),
       };
 
       // Initial render so frame 0 is lush even if paused
@@ -2070,6 +2186,8 @@ const KoiPondScene = forwardRef<SceneHandle, SceneProps>(
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointerup', onPointerUp);
         controls.dispose();
+        cobbleMaps.dispose();
+        composer.dispose();
         sound.dispose();
         disposeThreeScene(scene, renderer);
       };

@@ -17,6 +17,66 @@ export class DioramaSound {
   private rainGain: GainNode | null = null;
   private rainSource: AudioBufferSourceNode | null = null;
 
+  // Lazy Tone.js acoustic shimmer bus (imported strictly after user unmutes & interacts)
+  private toneLoading = false;
+  private toneReady = false;
+  private toneModule: typeof import('tone') | null = null;
+  private toneMaster: import('tone').Gain | null = null;
+  private toneReverb: import('tone').Freeverb | null = null;
+  private toneDelay: import('tone').FeedbackDelay | null = null;
+  private toneCelesta: import('tone').PolySynth | null = null;
+  private toneMarimba: import('tone').PolySynth | null = null;
+  private lastClinkAt = 0;
+
+  private ensureToneAcousticBus(): void {
+    if (this.disposed || this.muted || this.toneReady || this.toneLoading || typeof window === 'undefined') {
+      return;
+    }
+    this.toneLoading = true;
+    import('tone')
+      .then(async (Tone) => {
+        if (this.disposed || this.muted) {
+          this.toneLoading = false;
+          return;
+        }
+        try {
+          await Tone.start();
+          if (this.disposed) {
+            this.toneLoading = false;
+            return;
+          }
+          const master = new Tone.Gain(0.24).toDestination();
+          const reverb = new Tone.Freeverb({ roomSize: 0.62, dampening: 2600, wet: 0.36 }).connect(master);
+          const delay = new Tone.FeedbackDelay({ delayTime: '8n', feedback: 0.18, wet: 0.14 }).connect(reverb);
+
+          const celesta = new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: 'sine' },
+            envelope: { attack: 0.004, decay: 0.55, sustain: 0.02, release: 0.9 },
+          }).connect(delay);
+
+          const marimba = new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: 'triangle' },
+            envelope: { attack: 0.005, decay: 0.24, sustain: 0.01, release: 0.28 },
+          }).connect(reverb);
+
+          this.toneModule = Tone;
+          this.toneMaster = master;
+          this.toneReverb = reverb;
+          this.toneDelay = delay;
+          this.toneCelesta = celesta;
+          this.toneMarimba = marimba;
+          this.toneReady = true;
+        } catch {
+          // Graceful fallback to native Web Audio
+        } finally {
+          this.toneLoading = false;
+        }
+      })
+      .catch(() => {
+        this.toneLoading = false;
+      });
+  }
+
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.disposed) return;
@@ -24,11 +84,27 @@ export class DioramaSound {
     if (muted) {
       this.setSandRake(false, 0);
       this.setRainAmbience(false, 0);
+      if (this.toneMaster) {
+        try {
+          this.toneMaster.gain.value = 0;
+        } catch {
+          // ignore
+        }
+      }
       if (this.ctx && this.ctx.state === 'running') {
         this.ctx.suspend().catch(() => {});
       }
-    } else if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    } else {
+      if (this.toneMaster) {
+        try {
+          this.toneMaster.gain.value = 0.24;
+        } catch {
+          // ignore
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
     }
   }
 
@@ -98,9 +174,20 @@ export class DioramaSound {
   public playPentatonicChime(step = 0): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    this.ensureToneAcousticBus();
     const freq =
       PENTATONIC_HZ[((step % PENTATONIC_HZ.length) + PENTATONIC_HZ.length) % PENTATONIC_HZ.length];
+
+    if (this.toneReady && this.toneCelesta && this.toneModule) {
+      try {
+        this.toneCelesta.triggerAttackRelease(freq, '0.45', undefined, 0.35);
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
     const harmonic = ctx.createOscillator();
@@ -439,9 +526,27 @@ export class DioramaSound {
   ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    this.ensureToneAcousticBus();
     const scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25];
     const base = scale[((step % scale.length) + scale.length) % scale.length];
+
+    if (this.toneReady && this.toneModule) {
+      try {
+        if (instrument === 'cottage' && this.toneCelesta) {
+          this.toneCelesta.triggerAttackRelease(base * 2, '0.55', undefined, 0.28);
+          return;
+        }
+        if ((instrument === 'forest' || instrument === 'terrace') && this.toneMarimba) {
+          const noteFreq = instrument === 'terrace' ? base * 0.75 : base;
+          this.toneMarimba.triggerAttackRelease(noteFreq, '0.32', undefined, 0.36);
+          return;
+        }
+      } catch {
+        // fallback to Web Audio below
+      }
+    }
+
+    const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -499,6 +604,81 @@ export class DioramaSound {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.13);
+  }
+
+  /**
+   * Crisp horological brass/steel clink for Rapier3D physics impacts (rate-limited).
+   */
+  public playMetalClink(intensity = 0.6): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastClinkAt < 58) return;
+    this.lastClinkAt = nowMs;
+
+    const clamped = Math.max(0.12, Math.min(1.0, intensity));
+    const now = ctx.currentTime;
+    const base = 1150 + Math.random() * 680;
+    const partials = [1, 2.71, 4.18];
+
+    partials.forEach((ratio, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(base * ratio, now);
+      const amp = (idx === 0 ? 0.055 : 0.025 / idx) * clamped;
+      const dur = idx === 0 ? 0.22 : 0.11;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(amp, now + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    });
+  }
+
+  /**
+   * Warm two-note wooden kalimba chirp when clicking a miniature figurine.
+   */
+  public playPersonGreet(variant = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.ensureToneAcousticBus();
+    const pairs: Array<[number, number]> = [
+      [523.25, 659.25],
+      [440.0, 587.33],
+      [392.0, 523.25],
+      [493.88, 659.25],
+    ];
+    const [f1, f2] = pairs[Math.abs(variant) % pairs.length];
+
+    if (this.toneReady && this.toneMarimba && this.toneModule) {
+      try {
+        const t = this.toneModule.now();
+        this.toneMarimba.triggerAttackRelease(f1, '0.12', t, 0.32);
+        this.toneMarimba.triggerAttackRelease(f2, '0.18', t + 0.075, 0.34);
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const now = ctx.currentTime;
+    [f1, f2].forEach((freq, i) => {
+      const t0 = now + i * 0.075;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.075, t0 + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.2);
+    });
   }
 
   public setSandRake(active: boolean, intensity = 0.5): void {
@@ -601,6 +781,22 @@ export class DioramaSound {
     this.rakeFilter = null;
     this.rainSource = null;
     this.rainGain = null;
+    try {
+      this.toneCelesta?.dispose();
+      this.toneMarimba?.dispose();
+      this.toneDelay?.dispose();
+      this.toneReverb?.dispose();
+      this.toneMaster?.dispose();
+    } catch {
+      // ignore
+    }
+    this.toneCelesta = null;
+    this.toneMarimba = null;
+    this.toneDelay = null;
+    this.toneReverb = null;
+    this.toneMaster = null;
+    this.toneModule = null;
+    this.toneReady = false;
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

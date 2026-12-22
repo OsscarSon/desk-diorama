@@ -13,6 +13,8 @@ import {
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
 import { DioramaSound } from '../../utils/sound';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson } from '../../utils/miniPeople';
 import {
   createMiniOrangeCat,
   getCatHostScene,
@@ -289,11 +291,20 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
       // Shared procedural textures & materials
       const meadowTex = createGrainTexture(256, '#6e8644', 18);
       meadowTex.repeat.set(4, 4);
-      const stoneTex = createGrainTexture(128, '#9e9b92', 20);
+      const cobbleMaps = createPBRMaterialMaps('stone-cobble', { repeatX: 2, repeatY: 2 });
       const mossCapMat = new THREE.MeshStandardMaterial({ color: '#5c7f36', roughness: 0.94 });
       const stonePalette = ['#9a968c', '#8b877e', '#aaa498', '#7d7a72', '#958d82'];
       const stoneMats = stonePalette.map(
-        (c) => new THREE.MeshStandardMaterial({ map: stoneTex, color: c, roughness: 0.88, metalness: 0.02 })
+        (c) =>
+          new THREE.MeshStandardMaterial({
+            map: cobbleMaps.map,
+            normalMap: cobbleMaps.normalMap,
+            normalScale: new THREE.Vector2(0.85, 0.85),
+            roughnessMap: cobbleMaps.roughnessMap,
+            color: c,
+            roughness: 1.0,
+            metalness: 0.02,
+          })
       );
       const ironMat = new THREE.MeshStandardMaterial({ color: '#2b2b2e', roughness: 0.52, metalness: 0.72 });
       const ivyMat = new THREE.MeshStandardMaterial({ color: '#426a33', roughness: 0.86, side: THREE.DoubleSide });
@@ -930,6 +941,44 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
       spawnSheep(1.05, 0.48, false);
       spawnSheep(0.18, 1.85, false);
 
+      // 2 charming miniature figurines grounded via exact getTerrainHeight(x, z)
+      const meadowPainter = createMiniPerson({
+        id: 'meadow-painter',
+        label: 'Meadow Painter',
+        pose: 'paint',
+        scale: 0.92,
+        hat: 'straw-hat',
+        outfitColor: '#e6d8be',
+        pantsColor: '#586d80',
+        prop: 'easel',
+      });
+      const painterX = -2.05;
+      const painterZ = 0.72;
+      meadowPainter.group.position.set(painterX, getTerrainHeight(painterX, painterZ), painterZ);
+      meadowPainter.group.rotation.y = Math.atan2(-0.35 - painterX, -0.78 - painterZ);
+      scene.add(meadowPainter.group);
+
+      const shepherdGirl = createMiniPerson({
+        id: 'shepherd-girl',
+        label: 'Shepherd Girl',
+        pose: 'walk',
+        scale: 0.9,
+        outfitColor: '#d97a6b',
+        hairStyle: 'ponytail',
+        scarfColor: '#f5e8cc',
+      });
+      const shepherdCenterX = 0.25;
+      const shepherdCenterZ = 1.55;
+      const shepherdRadius = 1.05;
+      const sgStartX = shepherdCenterX + shepherdRadius;
+      const sgStartZ = shepherdCenterZ;
+      shepherdGirl.group.position.set(sgStartX, getTerrainHeight(sgStartX, sgStartZ), sgStartZ);
+      shepherdGirl.group.rotation.y = 0;
+      scene.add(shepherdGirl.group);
+
+      const meadowPeople = [meadowPainter, shepherdGirl];
+      const meadowPeopleIds = ['meadow-painter', 'shepherd-girl'];
+
       // Night stars & floating fireflies
       const starCount = 140;
       const starPos = new Float32Array(starCount * 3);
@@ -1203,11 +1252,27 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
         return raycaster.intersectObject(wanderingCat.group, true).length > 0;
       };
 
+      const findHitMiniPerson = (e: PointerEvent): number => {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(
+          meadowPeople.map((p) => p.group),
+          true
+        );
+        if (hits.length > 0 && hits[0].object.userData.interactive === 'mini-person') {
+          return meadowPeopleIds.indexOf(hits[0].object.userData.personId as string);
+        }
+        return -1;
+      };
+
       const onPointerDown = (e: PointerEvent) => {
         downX = e.clientX;
         downY = e.clientY;
         if (e.button !== 0) return;
         if (hitWanderingCat(e)) return;
+        if (findHitMiniPerson(e) >= 0) return;
 
         if (settingsRef.current.mode === 'draw-wall') {
           const hit = getTerrainHit(e);
@@ -1238,12 +1303,20 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
       const onPointerUp = (e: PointerEvent) => {
         if (e.button !== 0) return;
 
-        if (!stroke.active && Math.hypot(e.clientX - downX, e.clientY - downY) <= 7 && hitWanderingCat(e)) {
-          wanderingCat.triggerHappy();
-          sound.playCatMeow();
-          sendCatHome();
-          showCatToast('小橘猫伸了个懒腰，溜回南洋茶室了');
-          return;
+        if (!stroke.active && Math.hypot(e.clientX - downX, e.clientY - downY) <= 7) {
+          if (hitWanderingCat(e)) {
+            wanderingCat.triggerHappy();
+            sound.playCatMeow();
+            sendCatHome();
+            showCatToast('小橘猫伸了个懒腰，溜回南洋茶室了');
+            return;
+          }
+          const hitPersonIdx = findHitMiniPerson(e);
+          if (hitPersonIdx >= 0) {
+            meadowPeople[hitPersonIdx].triggerReact();
+            sound.playPersonGreet(hitPersonIdx);
+            return;
+          }
         }
 
         if (stroke.active) {
@@ -1305,6 +1378,15 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
         simTime += dt;
         if (wanderingCat.group.visible) {
           wanderingCat.update(dt, simTime);
+        }
+        // Gently wander the Shepherd Girl around the sunny meadow near the sheep
+        const walkAngle = simTime * 0.34;
+        const sgX = shepherdCenterX + Math.cos(walkAngle) * shepherdRadius;
+        const sgZ = shepherdCenterZ + Math.sin(walkAngle) * shepherdRadius;
+        shepherdGirl.group.position.set(sgX, getTerrainHeight(sgX, sgZ), sgZ);
+        shepherdGirl.group.rotation.y = Math.atan2(-Math.sin(walkAngle), Math.cos(walkAngle));
+        for (const p of meadowPeople) {
+          p.update(dt, simTime);
         }
         const s = settingsRef.current;
         const lt = lightingTargets[s.lighting];
@@ -1498,6 +1580,7 @@ const MeadowRuinsScene = forwardRef<SceneHandle, SceneProps>(
         soundRef.current = null;
         scene.background = null;
         Object.values(backdropTextures).forEach((t) => t.dispose());
+        cobbleMaps.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);

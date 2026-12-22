@@ -7,10 +7,11 @@ import {
   createDioramaRenderer,
   createGradientBackdropTexture,
   createGrainTexture,
-  createWoodTexture,
   disposeThreeScene,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 
 type SurfaceMode = 'sand' | 'water';
@@ -822,6 +823,7 @@ const SURFACE_FRAG = /* glsl */ `
   uniform float uLanternIntensity;
   uniform float uIsWater;
   uniform float uTime;
+  uniform sampler2D uQuartzTex;
 
   varying vec2 vUv;
   varying vec3 vWorldPos;
@@ -911,17 +913,18 @@ const SURFACE_FRAG = /* glsl */ `
       float hShadow = sandShadow(vUv, hC, sunDir);
       float direct = ndl * hShadow;
 
-      // Micro-quartz sparkle grain
+      // Micro-quartz sparkle grain enhanced with procedural quartz-sand roughness map
       vec2 grainCoord = floor(uvFlip * vec2(740.0, 500.0));
       float grain = hash12(grainCoord);
       float sparkleNoise = hash12(grainCoord * 1.37 + 19.3);
+      float qRough = texture2D(uQuartzTex, uvFlip * vec2(4.5, 3.0)).r;
+      float qGlint = smoothstep(0.45, 0.14, qRough);
       vec3 H = normalize(sunDir + V);
       float ndh = max(0.0, dot(N, H));
       float microSparkle =
-        smoothstep(0.962, 0.998, sparkleNoise) *
+        (smoothstep(0.962, 0.998, sparkleNoise) * 0.52 + qGlint * 0.34) *
         pow(ndh, 14.0) *
-        hShadow *
-        0.52;
+        hShadow;
 
       vec3 sandLit = vec3(0.925, 0.892, 0.835);
       vec3 sandBase = vec3(0.835, 0.798, 0.738) + (grain - 0.5) * 0.032;
@@ -1144,12 +1147,15 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       const trayGroup = new THREE.Group();
       scene.add(trayGroup);
 
-      // Warm walnut / hinoki wooden frame
-      const woodTex = createWoodTexture(256, '#7c5334', '#462a16');
-      woodTex.repeat.set(2, 1);
+      // Warm walnut wooden frame (PBR multi-map)
+      const walnutMaps = createPBRMaterialMaps('walnut', { repeatX: 2, repeatY: 2 });
+      const quartzMaps = createPBRMaterialMaps('quartz-sand', { repeatX: 1, repeatY: 1 });
       const woodMat = new THREE.MeshStandardMaterial({
-        map: woodTex,
-        roughness: 0.62,
+        map: walnutMaps.map,
+        normalMap: walnutMaps.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: walnutMaps.roughnessMap,
+        roughness: 1.0,
         metalness: 0.04,
       });
       const woodDarkMat = new THREE.MeshStandardMaterial({
@@ -1305,6 +1311,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         uLanternIntensity: { value: 2.6 },
         uIsWater: { value: stateRef.current.surfaceMode === 'water' ? 1.0 : 0.0 },
         uTime: { value: 0 },
+        uQuartzTex: { value: quartzMaps.roughnessMap },
       };
 
       const surfaceMat = new THREE.ShaderMaterial({
@@ -1421,6 +1428,65 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       bonsaiRight.group.rotation.y = 0.25;
       bonsaiRight.group.scale.setScalar(0.86);
       scene.add(bonsaiRight.group);
+
+      // === Small Cedar Garden Step & Peaceful Zen Viewer (strictly outside back-left tray wall) ===
+      const stepGroup = new THREE.Group();
+      const stepX = -4.15;
+      const stepZ = -HALF_D - WALL_THICK - 0.62; // clearly outside -4.26 rear wall and right of bonsai pot
+      const stepH = 0.24;
+      const cedarMat = new THREE.MeshStandardMaterial({
+        color: '#8f6443',
+        roughness: 0.72,
+        metalness: 0.03,
+      });
+      const sleeperMat = new THREE.MeshStandardMaterial({
+        color: '#4a3220',
+        roughness: 0.84,
+      });
+      // Two dark support sleepers resting strictly at y = 0
+      [-0.56, 0.56].forEach((sx) => {
+        const sleeper = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.82), sleeperMat);
+        sleeper.position.set(sx, 0.08, 0);
+        sleeper.castShadow = true;
+        sleeper.receiveShadow = true;
+        stepGroup.add(sleeper);
+      });
+      // Three spaced cedar deck slats forming top step at y = 0.24
+      [-0.3, 0, 0.3].forEach((sz) => {
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.08, 0.26), cedarMat);
+        slat.position.set(0, 0.2, sz);
+        slat.castShadow = true;
+        slat.receiveShadow = true;
+        stepGroup.add(slat);
+      });
+      // Soft folded linen meditation cushion (zabuton)
+      const cushionH = 0.056;
+      const cushion = new THREE.Mesh(
+        new THREE.BoxGeometry(0.62, cushionH, 0.58),
+        new THREE.MeshStandardMaterial({ color: '#566052', roughness: 0.92 })
+      );
+      cushion.position.set(0, stepH + cushionH * 0.5, 0.02);
+      cushion.castShadow = true;
+      cushion.receiveShadow = true;
+      stepGroup.add(cushion);
+
+      const zenViewer = createMiniPerson({
+        id: 'zen-viewer',
+        pose: 'meditate',
+        scale: 1.05,
+        outfitColor: '#7a8474',
+        pantsColor: '#4c524b',
+        scarfColor: '#d9ceb8',
+        hairStyle: 'bun',
+        hairColor: '#26201c',
+        emoteColor: '#e8d8b0',
+      });
+      zenViewer.group.position.set(0, stepH + cushionH, 0.02);
+      zenViewer.group.rotation.y = 0.36; // serenely facing inward across the rocks & lantern
+      stepGroup.add(zenViewer.group);
+
+      stepGroup.position.set(stepX, 0, stepZ);
+      scene.add(stepGroup);
 
       // === Subtle Hover Bamboo Rake Indicator ===
       const rakeCursor = new THREE.Group();
@@ -2092,8 +2158,23 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
 
       const tmpHit = new THREE.Vector3();
 
+      const hitZenViewer = (clientX: number, clientY: number): boolean => {
+        const rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        const hits = raycaster.intersectObject(zenViewer.group, true);
+        return hits.length > 0 && hits[0].object.userData?.interactive === 'mini-person';
+      };
+
       const onPointerDown = (e: PointerEvent) => {
         if (e.button !== 0) return; // right/middle button orbits naturally
+
+        if (hitZenViewer(e.clientX, e.clientY)) {
+          zenViewer.triggerReact();
+          sound.playPentatonicChime(2);
+          return;
+        }
 
         if (stateRef.current.toolMode === 'move-stone') {
           const prop = pickProp(e.clientX, e.clientY);
@@ -2657,6 +2738,9 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         bonsaiRight.canopyGroup.rotation.z = Math.sin(elapsed * 0.78 + 1.6) * 0.013;
         bonsaiRight.canopyGroup.rotation.x = Math.cos(elapsed * 0.58 + 0.9) * 0.009;
 
+        // Peaceful Zen Viewer subtle breathing & click-react animation
+        zenViewer.update(dt, elapsed);
+
         // Smooth lift & glide animation for draggable rocks & lantern
         const propEase = 1 - Math.pow(0.0005, dt);
         const yEase = 1 - Math.pow(0.0008, dt);
@@ -3020,6 +3104,8 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         controls.dispose();
         sound.dispose();
         apiRef.current = null;
+        walnutMaps.dispose();
+        quartzMaps.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);

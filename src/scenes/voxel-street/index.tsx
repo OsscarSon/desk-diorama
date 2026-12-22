@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SceneHandle, SceneProps } from '../../types/scene';
 import {
-  captureRendererFrame,
   createDioramaRenderer,
   createGradientBackdropTexture,
   createGrainTexture,
@@ -13,6 +12,9 @@ import {
   getRealTimeLightingSlot,
   resizeDioramaRenderer,
 } from '../../utils/threeHelpers';
+import { createDioramaComposer } from '../../utils/postFX';
+import { createPBRMaterialMaps } from '../../utils/pbrTextures';
+import { createMiniPerson, type MiniPersonHandle } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 import {
   CAT_HOME_SCENE,
@@ -360,6 +362,12 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
 
       resizeDioramaRenderer(renderer, camera, width, height);
 
+      const composer = createDioramaComposer(renderer, scene, camera, {
+        strength: 0.24,
+        radius: 0.42,
+        threshold: 0.92,
+      });
+
       // Studio matte dark gradient backdrop
       const initPreset = LIGHTING_PRESETS[lightingRef.current];
       scene.background = createGradientBackdropTexture(
@@ -406,24 +414,54 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       ptUpperWarm.position.set(-0.3, 4.15, -1.0);
       scene.add(ptUpperWarm);
 
-      // Shared textures
+      // Shared textures & procedural PBR maps
       const plasterTex = createGrainTexture(128, '#ffffff', 11);
       const woodTex = createWoodTexture(256, '#875835', '#52321b');
       const darkWoodTex = createWoodTexture(256, '#4f3222', '#2f1c12');
       const kopitiamTileTex = createTileFloorTexture('#ebe2d1', '#6da392', '#d9a452');
-      const streetTileTex = createTileFloorTexture('#8d867e', '#807971', '#5f5a55');
       const apothecaryTex = createApothecaryCabinetTexture();
       const artTex = createArtCanvasTexture();
+
+      const sidewalkPBR = createPBRMaterialMaps('stone-cobble', { repeatX: 4, repeatY: 4 });
+      const plasterPBR = createPBRMaterialMaps('plaster-stucco', { repeatX: 2, repeatY: 2 });
 
       // Materials
       const plinthMat = new THREE.MeshStandardMaterial({ color: '#211f1d', roughness: 0.72, metalness: 0.12 });
       const brassMat = new THREE.MeshStandardMaterial({ color: '#c49d56', roughness: 0.35, metalness: 0.78 });
       const asphaltMat = new THREE.MeshStandardMaterial({ color: '#333436', roughness: 0.85, metalness: 0.05 });
-      const sidewalkMat = new THREE.MeshStandardMaterial({ map: streetTileTex, roughness: 0.82 });
-      const creamWallMat = new THREE.MeshStandardMaterial({ color: '#e9dcc6', map: plasterTex, roughness: 0.88 });
-      const jadeWallMat = new THREE.MeshStandardMaterial({ color: '#619987', map: plasterTex, roughness: 0.82 });
+      const sidewalkMat = new THREE.MeshStandardMaterial({
+        color: '#e5dfd5',
+        map: sidewalkPBR.map,
+        normalMap: sidewalkPBR.normalMap,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughnessMap: sidewalkPBR.roughnessMap,
+        roughness: 1.0,
+      });
+      const creamWallMat = new THREE.MeshStandardMaterial({
+        color: '#efe3cd',
+        map: plasterPBR.map,
+        normalMap: plasterPBR.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: plasterPBR.roughnessMap,
+        roughness: 1.0,
+      });
+      const jadeWallMat = new THREE.MeshStandardMaterial({
+        color: '#67a390',
+        map: plasterPBR.map,
+        normalMap: plasterPBR.normalMap,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughnessMap: plasterPBR.roughnessMap,
+        roughness: 1.0,
+      });
       const sageTrimMat = new THREE.MeshStandardMaterial({ color: '#4c7c6d', roughness: 0.78 });
-      const warmShellMat = new THREE.MeshStandardMaterial({ color: '#784839', map: plasterTex, roughness: 0.9 });
+      const warmShellMat = new THREE.MeshStandardMaterial({
+        color: '#804c3c',
+        map: plasterPBR.map,
+        normalMap: plasterPBR.normalMap,
+        normalScale: new THREE.Vector2(0.6, 0.6),
+        roughnessMap: plasterPBR.roughnessMap,
+        roughness: 1.0,
+      });
       const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.75 });
       const darkWoodMat = new THREE.MeshStandardMaterial({ map: darkWoodTex, roughness: 0.72 });
       const roofTileMat = new THREE.MeshStandardMaterial({ color: '#a84b36', map: plasterTex, roughness: 0.8 });
@@ -468,19 +506,20 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       let globalLampsOn = true;
 
       const roomLampMats: Record<RoomId, THREE.MeshStandardMaterial> = {
-        kopitiam: new THREE.MeshStandardMaterial({ color: '#ffe5ad', emissive: '#ffaa4a', emissiveIntensity: 2.2 }),
-        apothecary: new THREE.MeshStandardMaterial({ color: '#ffe0a3', emissive: '#ff9d3b', emissiveIntensity: 2.1 }),
-        mart: new THREE.MeshStandardMaterial({ color: '#dcf8ff', emissive: '#80e5ff', emissiveIntensity: 2.25 }),
-        bookstore: new THREE.MeshStandardMaterial({ color: '#ffe3a8', emissive: '#ffb052', emissiveIntensity: 2.0 }),
-        bakery: new THREE.MeshStandardMaterial({ color: '#ffebd1', emissive: '#ffa64a', emissiveIntensity: 2.05 }),
-        attic: new THREE.MeshStandardMaterial({ color: '#ffdf9e', emissive: '#ffae45', emissiveIntensity: 2.3 }),
+        kopitiam: new THREE.MeshStandardMaterial({ color: '#ffe5ad', emissive: '#ffaa4a', emissiveIntensity: 2.2, toneMapped: false }),
+        apothecary: new THREE.MeshStandardMaterial({ color: '#ffe0a3', emissive: '#ff9d3b', emissiveIntensity: 2.1, toneMapped: false }),
+        mart: new THREE.MeshStandardMaterial({ color: '#dcf8ff', emissive: '#80e5ff', emissiveIntensity: 2.25, toneMapped: false }),
+        bookstore: new THREE.MeshStandardMaterial({ color: '#ffe3a8', emissive: '#ffb052', emissiveIntensity: 2.0, toneMapped: false }),
+        bakery: new THREE.MeshStandardMaterial({ color: '#ffebd1', emissive: '#ffa64a', emissiveIntensity: 2.05, toneMapped: false }),
+        attic: new THREE.MeshStandardMaterial({ color: '#ffdf9e', emissive: '#ffae45', emissiveIntensity: 2.3, toneMapped: false }),
       };
 
       const lanternGlowMat = new THREE.MeshStandardMaterial({
         color: '#d92f29',
         emissive: new THREE.Color('#ff4e26'),
-        emissiveIntensity: 1.15,
+        emissiveIntensity: 1.25,
         roughness: 0.55,
+        toneMapped: false,
       });
 
       const root = new THREE.Group();
@@ -842,11 +881,12 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           });
         }
 
-        // Two wooden stools
+        // Two wooden stools (low authentic kopitiam height so seated diners rest both feet & hips cleanly)
         for (const ox of [-0.4, 0.4]) {
-          const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.3, 8), woodMat);
-          stool.position.set(ox, 0.15, 0.08);
+          const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.105, 0.18, 10), woodMat);
+          stool.position.set(ox, 0.09, 0.08);
           stool.castShadow = true;
+          stool.receiveShadow = true;
           tg.add(stool);
         }
         root.add(tg);
@@ -854,16 +894,16 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       addKopitiamTable(-1.95, 1.05);
       addKopitiamTable(-0.62, 1.18);
 
-      // Espresso / Kaya counter
-      addBox(root, 1.75, 0.68, 0.52, -1.65, 0.5, -0.15, woodMat);
-      addBox(root, 1.82, 0.06, 0.58, -1.65, 0.86, -0.15, marbleMat);
+      // Espresso / Kaya counter (shifted gently forward so Kopitiam Uncle stands cleanly behind it)
+      addBox(root, 1.75, 0.54, 0.5, -1.65, 0.425, 0.12, woodMat);
+      addBox(root, 1.82, 0.06, 0.56, -1.65, 0.725, 0.12, marbleMat);
       // Brass coffee kettle
       const kettle = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.24, 10), brassMat);
-      kettle.position.set(-2.1, 1.0, -0.15);
+      kettle.position.set(-2.1, 0.875, 0.12);
       root.add(kettle);
       // Glowing glass pastry case
-      addBox(root, 0.58, 0.3, 0.32, -1.2, 1.04, -0.15, glassBottleMat, false);
-      addBox(root, 0.44, 0.08, 0.2, -1.2, 0.96, -0.15, bambooMat, false);
+      addBox(root, 0.58, 0.3, 0.32, -1.2, 0.905, 0.12, glassBottleMat, false);
+      addBox(root, 0.44, 0.08, 0.2, -1.2, 0.825, 0.12, bambooMat, false);
 
       // Kopitiam pendant bulb lamp
       addBox(root, 0.04, 0.5, 0.04, -1.25, 1.92, 0.72, ironMat, false);
@@ -1051,6 +1091,13 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       }
       root.add(ladder);
 
+      // Cozy reading stool beside the reading desk for the upstairs bookstore reader
+      const readingStool = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.12, 0.18, 12), woodMat);
+      readingStool.position.set(-0.82, 2.41 + 0.09, -1.02);
+      readingStool.castShadow = true;
+      readingStool.receiveShadow = true;
+      root.add(readingStool);
+
       // Reading desk with warm lamp
       const readDesk = addBox(root, 1.05, 0.48, 0.52, -1.6, 2.65, -1.25, woodMat);
       tagInteractive(readDesk, 'vinyl');
@@ -1225,6 +1272,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         emissive: new THREE.Color('#ff9d2e'),
         emissiveIntensity: 2.2,
         roughness: 0.25,
+        toneMapped: false,
       });
       const turntableLed = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), turntableLedMat);
       turntableLed.position.set(-0.2, 5.174, -2.435);
@@ -1475,6 +1523,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         emissive: new THREE.Color('#ffd37a'),
         emissiveIntensity: 1.85,
         roughness: 0.2,
+        toneMapped: false,
       });
 
       const addScooterWheel = (wz: number) => {
@@ -1594,6 +1643,91 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       addMonsteraPot(1.82, 4.55, -1.18, 0.88);
 
       // =========================================================
+      // CHARMING N-SCALE MINIATURE FIGURINES (strictly grounded!)
+      // =========================================================
+      const miniPeople: MiniPersonHandle[] = [];
+      const miniPersonMap = new Map<string, { handle: MiniPersonHandle; idx: number }>();
+      const miniPersonGroups: THREE.Object3D[] = [];
+
+      const registerPerson = (id: string, handle: MiniPersonHandle, idx: number) => {
+        miniPeople.push(handle);
+        miniPersonMap.set(id, { handle, idx });
+        miniPersonGroups.push(handle.group);
+        root.add(handle.group);
+      };
+
+      // 1. Kopitiam Uncle standing behind the ground-floor kopi counter (floor y = 0.155)
+      const kopitiamUncle = createMiniPerson({
+        id: 'kopitiam-uncle',
+        label: 'Kopitiam Uncle',
+        pose: 'stand-shop',
+        scale: 1.32,
+        apronColor: '#f2eadc',
+        outfitColor: '#2f5d50',
+        pantsColor: '#2f353d',
+        hairStyle: 'short',
+        prop: 'coffee',
+      });
+      kopitiamUncle.group.position.set(-1.62, 0.155, -0.3);
+      kopitiamUncle.group.rotation.y = 0.12;
+      registerPerson('kopitiam-uncle', kopitiamUncle, 0);
+
+      // 2. Umbrella Pedestrian strolling gently along the front five-foot-way sidewalk (y = 0.12)
+      const umbrellaPedestrian = createMiniPerson({
+        id: 'umbrella-pedestrian',
+        label: 'Umbrella Pedestrian',
+        pose: 'walk',
+        scale: 1.12,
+        outfitColor: '#d96b52',
+        pantsColor: '#3a4252',
+        hairStyle: 'bob',
+        prop: 'umbrella',
+        umbrellaColor: '#e85f5c',
+        umbrellaOpen: rainRef.current,
+      });
+      umbrellaPedestrian.group.position.set(-0.6, 0.12, 2.52);
+      umbrellaPedestrian.group.rotation.y = Math.PI / 2;
+      registerPerson('umbrella-pedestrian', umbrellaPedestrian, 1);
+
+      // 3. Outdoor Kopitiam Diner seated on the right stool at front kopitiam table (floor y = 0.155, stool top = 0.335)
+      const kopitiamDiner = createMiniPerson({
+        id: 'kopitiam-diner',
+        label: 'Kopitiam Diner',
+        pose: 'sit-chill',
+        scale: 1.35,
+        outfitColor: '#486d94',
+        pantsColor: '#383d4a',
+        hairStyle: 'ponytail',
+        prop: 'coffee',
+      });
+      kopitiamDiner.group.position.set(-0.22, 0.155, 1.26);
+      kopitiamDiner.group.rotation.y = Math.atan2(-0.62 - -0.22, 1.18 - 1.26);
+      registerPerson('kopitiam-diner', kopitiamDiner, 2);
+
+      // 4. Bookstore Reader seated upstairs beside the reading desk (floor y = 2.41, stool top = 2.59)
+      const bookstoreReader = createMiniPerson({
+        id: 'bookstore-reader',
+        label: 'Bookstore Reader',
+        pose: 'sit-read',
+        scale: 1.32,
+        outfitColor: '#8d6448',
+        pantsColor: '#363b47',
+        glasses: true,
+        hat: 'beret',
+        hatColor: '#5c3c36',
+        hairStyle: 'bob',
+      });
+      bookstoreReader.group.position.set(-0.82, 2.41, -1.02);
+      bookstoreReader.group.rotation.y = 0.52;
+      registerPerson('bookstore-reader', bookstoreReader, 3);
+
+      // Gentle back-and-forth strolling state along the front five-foot-way
+      let pedX = -0.6;
+      let pedDir: 1 | -1 = 1;
+      let pedPauseTimer = 0;
+      let pedYaw = Math.PI / 2;
+
+      // =========================================================
       // TROPICAL RAIN STREAKS (LineSegments for crisp visual feel)
       // =========================================================
       const RAIN_COUNT = 260;
@@ -1643,15 +1777,15 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           (roomStates.attic ? 0.35 : 0);
         ptUpperWarm.intensity = 8.0 * warmScale * upperWarmFactor;
 
-        const baseEmissive = lightingRef.current === 'day' ? 0.75 : lightingRef.current === 'night' ? 2.6 : 2.15;
+        const baseEmissive = lightingRef.current === 'day' ? 0.55 : lightingRef.current === 'night' ? 2.5 : 2.1;
         (Object.keys(roomLampMats) as RoomId[]).forEach((rid) => {
           roomLampMats[rid].emissiveIntensity = roomStates[rid] ? baseEmissive : 0.08;
         });
         lanternGlowMat.emissiveIntensity = globalLampsOn
-          ? lightingRef.current === 'day' ? 0.55 : lightingRef.current === 'night' ? 1.55 : 1.15
+          ? lightingRef.current === 'day' ? 0.35 : lightingRef.current === 'night' ? 1.75 : 1.25
           : 0.12;
         scooterHeadlampMat.emissiveIntensity =
-          lightingRef.current === 'day' ? 0.25 : lightingRef.current === 'night' ? 2.65 : 1.85;
+          lightingRef.current === 'day' ? 0.2 : lightingRef.current === 'night' ? 2.4 : 1.8;
       };
 
       const applyLighting = (mode: LightingMode) => {
@@ -1671,6 +1805,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         skylightMat.emissive.set(p.skylightColor);
         skylightMat.emissiveIntensity = p.skylightEmissive;
         renderer.toneMappingExposure = p.exposure;
+        composer.bloomPass.strength = mode === 'day' ? 0.06 : mode === 'night' ? 0.28 : 0.22;
         syncLights();
       };
 
@@ -1678,6 +1813,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         rainLines.visible = active;
         puddleMat.opacity = active ? 0.62 : 0.22;
         puddleMat.roughness = active ? 0.04 : 0.12;
+        umbrellaPedestrian.setUmbrellaOpen(active);
       };
 
       applyLighting(lightingRef.current);
@@ -1700,14 +1836,28 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         controls.target.copy(defaultTarget);
         controls.update();
       };
-      captureRef.current = () => captureRendererFrame(renderer, scene, camera);
+      captureRef.current = () => composer.captureFrame();
 
-      // Interaction: click sign, lantern, or room
+      // Interaction: click mini-person, sign, lantern, cat, kopi, vinyl, or room
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       let downX = 0;
       let downY = 0;
       let isDown = false;
+
+      const onPointerMove = (e: PointerEvent) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const pHits = raycaster.intersectObjects(miniPersonGroups, true);
+        if (pHits.length > 0) {
+          renderer.domElement.style.cursor = 'pointer';
+          return;
+        }
+        const iHits = raycaster.intersectObjects(interactiveMeshes, false);
+        renderer.domElement.style.cursor = iHits.length > 0 ? 'pointer' : 'grab';
+      };
 
       const onPointerDown = (e: PointerEvent) => {
         isDown = true;
@@ -1725,10 +1875,20 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
 
-        const hits = raycaster.intersectObjects(interactiveMeshes, false);
+        const hits = raycaster.intersectObjects([...interactiveMeshes, ...miniPersonGroups], true);
         if (hits.length === 0) return;
 
-        const data = hits[0].object.userData as {
+        const firstHit = hits[0].object;
+        if (firstHit.userData?.interactive === 'mini-person') {
+          const entry = miniPersonMap.get(String(firstHit.userData.personId));
+          if (entry) {
+            entry.handle.triggerReact();
+            sound.playPersonGreet(entry.idx);
+          }
+          return;
+        }
+
+        const data = firstHit.userData as {
           interactiveType?: InteractiveType;
           room?: RoomId;
         };
@@ -1756,6 +1916,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       };
 
       const dom = renderer.domElement;
+      dom.addEventListener('pointermove', onPointerMove);
       dom.addEventListener('pointerdown', onPointerDown);
       dom.addEventListener('pointerup', onPointerUp);
 
@@ -1765,6 +1926,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         const h = container.clientHeight;
         if (w > 0 && h > 0) {
           resizeDioramaRenderer(renderer, camera, w, h);
+          composer.resize(w, h);
         }
       });
       ro.observe(container);
@@ -1851,6 +2013,35 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           turntableLedMat.emissiveIntensity = 0.22;
         }
 
+        // Miniature figurines breathing/reading/walking along the five-foot-way
+        const targetYaw = pedDir === 1 ? Math.PI / 2 : -Math.PI / 2;
+        if (pedPauseTimer > 0) {
+          pedPauseTimer = Math.max(0, pedPauseTimer - dt);
+        } else {
+          pedX += pedDir * 0.42 * dt;
+          if (pedX >= 1.95) {
+            pedX = 1.95;
+            pedDir = -1;
+            pedPauseTimer = 0.25;
+          } else if (pedX <= -2.05) {
+            pedX = -2.05;
+            pedDir = 1;
+            pedPauseTimer = 0.25;
+          }
+        }
+        // Shortest-arc smooth yaw turn at sidewalk corners
+        let yawDiff = targetYaw - pedYaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        pedYaw += yawDiff * Math.min(1, dt * 5.2);
+        umbrellaPedestrian.group.position.x = pedX;
+        umbrellaPedestrian.group.position.z = 2.52;
+        umbrellaPedestrian.group.rotation.y = pedYaw;
+
+        for (const p of miniPeople) {
+          p.update(dt, simTime);
+        }
+
         // Falling tropical rain streaks
         if (rainLines.visible) {
           const posAttr = rainGeo.getAttribute('position') as THREE.BufferAttribute;
@@ -1874,7 +2065,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         }
 
         controls.update();
-        renderer.render(scene, camera);
+        composer.render();
       };
 
       const setLoopPaused = (nextPaused: boolean) => {
@@ -1884,7 +2075,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
             cancelAnimationFrame(rafId);
             rafId = 0;
           }
-          renderer.render(scene, camera);
+          composer.render();
         } else if (!isRunning) {
           isRunning = true;
           lastTime = performance.now();
@@ -1895,7 +2086,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
 
       const onControlsChange = () => {
         if (!isRunning) {
-          renderer.render(scene, camera);
+          composer.render();
         }
       };
       controls.addEventListener('change', onControlsChange);
@@ -1903,11 +2094,11 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       const unsubscribeCat = subscribeCatHost((host) => {
         catGroup.visible = host === CAT_HOME_SCENE;
         if (!isRunning) {
-          renderer.render(scene, camera);
+          composer.render();
         }
       });
 
-      renderer.render(scene, camera);
+      composer.render();
       if (isRunning) {
         rafId = requestAnimationFrame(animate);
       }
@@ -1918,6 +2109,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         if (rafId) cancelAnimationFrame(rafId);
         ro.disconnect();
         controls.removeEventListener('change', onControlsChange);
+        dom.removeEventListener('pointermove', onPointerMove);
         dom.removeEventListener('pointerdown', onPointerDown);
         dom.removeEventListener('pointerup', onPointerUp);
         controls.dispose();
@@ -1930,6 +2122,9 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         resetCameraRef.current = null;
         setLoopPausedRef.current = null;
         captureRef.current = null;
+        sidewalkPBR.dispose();
+        plasterPBR.dispose();
+        composer.dispose();
         disposeThreeScene(scene, renderer);
       };
     }, []);

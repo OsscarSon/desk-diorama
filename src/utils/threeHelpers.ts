@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export interface DioramaRendererOptions {
   alpha?: boolean;
@@ -313,8 +314,8 @@ export function createSignTexture(
 }
 
 /**
- * Create a lightweight procedural PMREM softbox studio environment texture
- * so metals, glass, silicone squishies, and ceramic surfaces gleam with zero external HDRs.
+ * Create a lightweight procedural PMREM studio environment combining Three.js RoomEnvironment
+ * with directional warm/cool softbox panels so metals, glass, squishies, and ceramics gleam.
  */
 export function createSoftStudioEnv(
   renderer: THREE.WebGLRenderer,
@@ -323,10 +324,10 @@ export function createSoftStudioEnv(
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
-  const envScene = new THREE.Scene();
+  const roomEnv = new RoomEnvironment();
   const bg =
-    mood === 'warm' ? 0x1b1511 : mood === 'cool' ? 0x101722 : 0x16171a;
-  envScene.background = new THREE.Color(bg);
+    mood === 'warm' ? 0x241b15 : mood === 'cool' ? 0x131c2a : 0x1a1c20;
+  roomEnv.background = new THREE.Color(bg);
 
   const panelGeo = new THREE.PlaneGeometry(1, 1);
   const makePanel = (
@@ -341,34 +342,35 @@ export function createSoftStudioEnv(
     mesh.position.set(pos[0], pos[1], pos[2]);
     mesh.scale.set(scale[0], scale[1], 1);
     mesh.lookAt(0, 0, 0);
-    envScene.add(mesh);
+    roomEnv.add(mesh);
   };
 
   if (mood === 'warm') {
-    makePanel('#fff0d2', 3.4, [6, 7, 5], [7, 5]);
-    makePanel('#ffd39e', 1.8, [-6, 3, 4], [6, 4]);
-    makePanel('#9bb7d9', 1.2, [0, 5, -7], [8, 4]);
-    makePanel('#ffefc8', 2.2, [0, 9, 0], [5, 5]);
+    makePanel('#fff0d2', 3.6, [6, 7, 5], [7, 5]);
+    makePanel('#ffd39e', 2.0, [-6, 3, 4], [6, 4]);
+    makePanel('#9bb7d9', 1.3, [0, 5, -7], [8, 4]);
+    makePanel('#ffefc8', 2.4, [0, 9, 0], [5, 5]);
   } else if (mood === 'cool') {
-    makePanel('#e6f3ff', 3.2, [6, 7, 5], [7, 5]);
-    makePanel('#7fb5e6', 1.8, [-6, 4, 3], [6, 4]);
-    makePanel('#b4d4f5', 1.5, [0, 4, -7], [8, 3.5]);
-    makePanel('#f0f8ff', 2.1, [0, 9, 0], [5, 5]);
+    makePanel('#e6f3ff', 3.4, [6, 7, 5], [7, 5]);
+    makePanel('#7fb5e6', 2.0, [-6, 4, 3], [6, 4]);
+    makePanel('#b4d4f5', 1.6, [0, 4, -7], [8, 3.5]);
+    makePanel('#f0f8ff', 2.2, [0, 9, 0], [5, 5]);
   } else {
-    makePanel('#ffffff', 3.1, [6, 7, 5], [6, 4]);
-    makePanel('#ffe6be', 1.9, [-6, 3.5, 4], [6, 3.5]);
-    makePanel('#a6c9f0', 1.7, [0, 4, -7], [9, 3.2]);
-    makePanel('#f4f6fa', 2.3, [0, 9, 0], [5, 5]);
+    makePanel('#ffffff', 3.3, [6, 7, 5], [6, 4]);
+    makePanel('#ffe6be', 2.1, [-6, 3.5, 4], [6, 3.5]);
+    makePanel('#a6c9f0', 1.8, [0, 4, -7], [9, 3.2]);
+    makePanel('#f4f6fa', 2.4, [0, 9, 0], [5, 5]);
   }
 
-  const rt = pmrem.fromScene(envScene, 0.04);
+  const rt = pmrem.fromScene(roomEnv, 0.04);
   const envTexture = rt.texture;
 
-  envScene.traverse((obj) => {
+  roomEnv.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (m.material instanceof THREE.Material) m.material.dispose();
   });
   panelGeo.dispose();
+  roomEnv.dispose();
   pmrem.dispose();
 
   return envTexture;
