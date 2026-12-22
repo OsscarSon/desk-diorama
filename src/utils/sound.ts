@@ -224,6 +224,117 @@ export class DioramaSound {
     osc.stop(now + 0.035);
   }
 
+  public playCatMeow(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.11);
+    osc.frequency.exponentialRampToValueAtTime(460, now + 0.36);
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(980, now);
+    filter.frequency.exponentialRampToValueAtTime(1400, now + 0.12);
+    filter.frequency.exponentialRampToValueAtTime(820, now + 0.36);
+    filter.Q.setValueAtTime(2.2, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.39);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.42);
+  }
+
+  public playRatchetClick(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(2150, now);
+    osc.frequency.exponentialRampToValueAtTime(680, now + 0.016);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.0015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.028);
+  }
+
+  public playTrainWhistle(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Warm dual-tone brass steam whistle (root + slightly detuned fifth)
+    const freqs = [392.0, 585.5, 493.88];
+    const gains = [0.065, 0.05, 0.028];
+    const master = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1450, now);
+
+    master.gain.setValueAtTime(0.0001, now);
+    master.gain.linearRampToValueAtTime(1, now + 0.07);
+    master.gain.setValueAtTime(0.92, now + 0.42);
+    master.gain.exponentialRampToValueAtTime(0.0001, now + 0.92);
+
+    filter.connect(master);
+    master.connect(ctx.destination);
+
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = idx === 2 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(f * 0.97, now);
+      osc.frequency.exponentialRampToValueAtTime(f, now + 0.08);
+      osc.frequency.setValueAtTime(f, now + 0.52);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.96, now + 0.9);
+      g.gain.value = gains[idx];
+      osc.connect(g);
+      g.connect(filter);
+      osc.start(now);
+      osc.stop(now + 0.95);
+    });
+  }
+
+  public playGlassChime(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const tones = [1046.5, 1318.5, 1567.98, 2093.0];
+
+    tones.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t0 = now + i * 0.045;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.045 / (i * 0.35 + 1), t0 + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.72);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.76);
+    });
+  }
+
   public setSandRake(active: boolean, intensity = 0.5): void {
     if (this.disposed) return;
     if (!active || this.muted) {

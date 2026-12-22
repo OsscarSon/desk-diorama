@@ -30,9 +30,9 @@ export const SCENES: SceneEntry[] = [
     status: 'ready',
     hasAudio: true,
     description:
-      '水面上的小型 3D 网格底座，点一下生成石台或彩色小屋，相邻地块按邻接规则自动拼接拱门、支柱、斜屋顶与尖塔。',
-    interactionNote: '左键点击海面或屋顶生长建筑，右键拆除；拖动环绕观赏，无金钱或胜负限制。',
-    techNote: 'Three.js + 轻量邻接规则 + 自定义水波浪花着色器 + Web Audio 木质落块声。',
+      '水面上的小型 3D 网格底座，点一下生成石台或彩色小屋，自动拼接斜屋顶、支柱与尖塔，并本地自动存档。',
+    interactionNote: '左键点击海面或屋顶生长建筑，右键拆除；屋顶冒出袅袅炊烟，刷新网页保留作品。',
+    techNote: 'Three.js + 轻量邻接规则 + 自定义水波浪花着色器 + localStorage 自动存档。',
     controls: [
       {
         type: 'select',
@@ -101,8 +101,8 @@ export const SCENES: SceneEntry[] = [
     status: 'ready',
     hasAudio: true,
     description:
-      '三层阶梯式南洋老店屋街角切面，囊括南洋茶室、百草堂、旧书店与阁楼唱片屋，暖冷双光源衬托灯火微光。',
-    interactionNote: '旋转视角细看每间铺面，点击灯牌/灯笼触发摇晃与开关灯，也可开启热带夜雨。',
+      '三层阶梯式南洋老店屋街角切面（南洋茶室 / 百草堂 / 旧书店 / 阁楼唱片屋），带有铁艺挂牌、骑楼橘猫与复古绵羊摩托。',
+    interactionNote: '点击橘猫会伸懒腰喵叫，点击茶室圆桌热气腾腾，点击灯牌/灯笼触发摇晃与开关灯。',
     techNote: 'Three.js 程序化街角体素建筑 + 暖冷双光源 + 霓虹招牌纹理 + 柔和雨声。',
     controls: [
       {
@@ -291,6 +291,59 @@ export const SCENES: SceneEntry[] = [
     },
     loader: () => import('./meadow-ruins'),
   },
+  {
+    id: 'forest-train',
+    name: '微缩森林蒸汽小火车',
+    subtitle: 'Forest Train',
+    category: 'micro-world',
+    status: 'ready',
+    hasAudio: true,
+    description:
+      '架在阿尔卑斯松林山谷上的桌面双环铁道：木质高架栈桥、苔藓石隧道、山谷小站与突突冒烟的复古蒸汽小火车。',
+    interactionNote: '点击火车头拉响温润汽笛并喷出白烟；点击铁道道岔或切换按钮在内外环路线间平滑变轨。',
+    techNote: 'Three.js CatmullRomCurve3 双闭环铁道 + simplex-noise 山谷 + 暖光车灯与 Web Audio 汽笛声。',
+    controls: [
+      {
+        type: 'select',
+        key: 'lighting',
+        label: '时段光影',
+        options: [
+          { value: 'day', label: '晴昼' },
+          { value: 'dusk', label: '黄昏' },
+          { value: 'night', label: '星夜' },
+        ],
+      },
+      {
+        type: 'select',
+        key: 'trackLoop',
+        label: '铁道环线',
+        options: [
+          { value: 'outer', label: '外环栈桥' },
+          { value: 'inner', label: '内环隧道' },
+        ],
+      },
+      {
+        type: 'slider',
+        key: 'trainSpeed',
+        label: '行车速度',
+        min: 0,
+        max: 2.2,
+        step: 0.1,
+        precision: 1,
+      },
+      {
+        type: 'action',
+        key: 'whistle',
+        label: '鸣响蒸汽汽笛',
+      },
+    ],
+    defaultValues: {
+      lighting: 'dusk',
+      trackLoop: 'outer',
+      trainSpeed: 1.0,
+    },
+    loader: () => import('./forest-train'),
+  },
 
   // B: 解压
   {
@@ -301,9 +354,9 @@ export const SCENES: SceneEntry[] = [
     status: 'ready',
     hasAudio: true,
     description:
-      '浅木框沙盘，内有青石、雪见石灯笼与微缩盆景松；细沙留痕并闪烁石英微光，也可切换为浅水池。',
-    interactionNote: '左键在盘内拖动实时耙出平行沙纹或划出水波涟漪（右键环绕）；支持轻晃托盘抚平重置。',
-    techNote: '16-bit 打包高度场 + 自定义法线与焦散着色器 + Web Audio 摩擦白噪音。',
+      '浅木框沙盘，内有青石、雪见石灯笼与微缩盆景松；支持自由移石摆景、飘落樱瓣/飞雪与浅水涟漪池。',
+    interactionNote: '「划沙」拖动耙出平行沙纹或水波，「移石」可自由拖拽石块与灯笼重新布局，右键环绕视角。',
+    techNote: '16-bit 打包高度场 + 自定义法线与焦散着色器 + 飘落花瓣漂浮交互 + 摩擦白噪音。',
     controls: [
       {
         type: 'select',
@@ -316,12 +369,31 @@ export const SCENES: SceneEntry[] = [
       },
       {
         type: 'select',
+        key: 'toolMode',
+        label: '互动工具',
+        options: [
+          { value: 'rake', label: '划沙 / 搅水' },
+          { value: 'move-stone', label: '自由移石' },
+        ],
+      },
+      {
+        type: 'select',
         key: 'rakeProngs',
         label: '沙耙齿数',
         options: [
           { value: '1', label: '1 齿' },
           { value: '3', label: '3 齿' },
           { value: '5', label: '5 齿' },
+        ],
+      },
+      {
+        type: 'select',
+        key: 'season',
+        label: '季节落瓣',
+        options: [
+          { value: 'sakura', label: '落樱' },
+          { value: 'snow', label: '飞雪' },
+          { value: 'none', label: '无' },
         ],
       },
       {
@@ -342,7 +414,9 @@ export const SCENES: SceneEntry[] = [
     ],
     defaultValues: {
       surfaceMode: 'sand',
+      toolMode: 'rake',
       rakeProngs: '5',
+      season: 'sakura',
       sunAngle: 28,
     },
     loader: () => import('./zen-sand'),
@@ -355,9 +429,9 @@ export const SCENES: SceneEntry[] = [
     status: 'ready',
     hasAudio: true,
     description:
-      '参考 Dorfromantik 气质的 37 格六边形浮空岛屿底座，无得分与失败压力，随心拼出松林、溪流、小屋与梯田。',
-    interactionNote: '左键磁吸弹跳落位，相邻同类自动衔接；右键清空单格；支持三套风格配色即时切换。',
-    techNote: 'Three.js + 六边形轴向坐标 + 弹簧阻尼动画 + 五声音阶落位音。',
+      '参考 Dorfromantik 气质的 37 格六边形浮空岛屿底座，松林、溪流、小屋与梯田随心拼接并自动存档。',
+    interactionNote: '左键磁吸弹跳落位，相邻同类自动衔接；右键清空单格；刷新页面保留你的岛屿。',
+    techNote: 'Three.js + 六边形轴向坐标 + 弹簧阻尼动画 + localStorage 自动存档。',
     controls: [
       {
         type: 'select',
@@ -413,9 +487,9 @@ export const SCENES: SceneEntry[] = [
     status: 'ready',
     hasAudio: true,
     description:
-      '参考 Bartosz Ciechanowski 极简科普风，呈现一枚精密机械表机芯：黄铜发条盒、传动轮系、擒纵轮、游丝与红宝石轴承。',
-    interactionNote: '拖动滑块垂直拆解各层夹板与齿轮，点击任意部件高亮并查看结构原理说明。',
-    techNote: 'Three.js ExtrudeGeometry 齿轮齿形 + 严格传动比联动 + 滴答擒纵音效。',
+      '参考 Bartosz Ciechanowski 极简科普风，呈现丝滑运转的精密机械表机芯，支持手动搓表冠上链与同步真实时间。',
+    interactionNote: '上下拖动右侧黄铜表冠可上链并收紧发条；点击任意齿轮夹板查看原理说明。',
+    techNote: 'Three.js ExtrudeGeometry 齿轮 + 顺滑/高振频双驱动模式 + 零 GC 蓝钢游丝动画。',
     controls: [
       {
         type: 'slider',
@@ -425,6 +499,15 @@ export const SCENES: SceneEntry[] = [
         max: 1,
         step: 0.01,
         precision: 2,
+      },
+      {
+        type: 'select',
+        key: 'driveMode',
+        label: '驱动质感',
+        options: [
+          { value: 'smooth', label: '顺滑扫秒' },
+          { value: 'high-beat', label: '高振频 4Hz' },
+        ],
       },
       {
         type: 'select',
@@ -439,13 +522,20 @@ export const SCENES: SceneEntry[] = [
       },
       {
         type: 'toggle',
+        key: 'realTime',
+        label: '同步真实时间',
+      },
+      {
+        type: 'toggle',
         key: 'cutawayBridge',
         label: '透视上夹板',
       },
     ],
     defaultValues: {
       explode: 0.15,
+      driveMode: 'smooth',
       speed: '1',
+      realTime: false,
       cutawayBridge: true,
     },
     loader: () => import('./mechanical-exploded'),
@@ -458,9 +548,9 @@ export const SCENES: SceneEntry[] = [
     status: 'ready',
     hasAudio: true,
     description:
-      '胡桃木底座上的古董黄铜轨道仪，刻度外环、黄铜齿轮臂与六大行星围绕温润日光运转。',
-    interactionNote: '拖动侧面小摇柄带阻尼手摇加速行星；切换「玻璃风场」皮肤可观赏半透星体与金色风环。',
-    techNote: 'Three.js PBR 黄铜与胡桃木 + 刻度盘纹理 + 开普勒比例传动与机械咔哒声。',
+      '胡桃木底座上的古董黄铜轨道仪，刻度外环、齿轮臂与六大行星围绕日光运转，支持同步今日真实星历。',
+    interactionNote: '拖动侧面小摇柄手摇加速；点击任意星体查看天文名片；点击按钮可转到今日行星位置。',
+    techNote: 'Three.js PBR 黄铜与胡桃木 + J2000 简明行星黄经计算 + 玻璃风场双皮肤。',
     controls: [
       {
         type: 'slider',
@@ -493,6 +583,11 @@ export const SCENES: SceneEntry[] = [
         type: 'toggle',
         key: 'autoDrive',
         label: '自动驱动',
+      },
+      {
+        type: 'action',
+        key: 'syncToday',
+        label: '同步今日真实星历',
       },
     ],
     defaultValues: {
@@ -638,6 +733,62 @@ export const SCENES: SceneEntry[] = [
       autoSpin: true,
     },
     loader: () => import('./flow-globe'),
+  },
+  {
+    id: 'storm-glass',
+    name: '桌面风暴玻璃瓶',
+    subtitle: 'Storm Glass',
+    category: 'visual-art',
+    status: 'ready',
+    hasAudio: true,
+    description:
+      '19 世纪航海家桌上的水滴形天气结晶瓶，950+ 枚樟脑晶体随气象与温度变化呈现沉晶、浮絮、羽晶与冰蕨。',
+    interactionNote: '快速划过瓶身或点击「轻摇玻璃瓶」搅起旋涡晶雪，静置后缓缓重新结晶。',
+    techNote: 'Three.js LatheGeometry 水滴玻璃 + InstancedMesh 结晶群 + 旋涡对流粒子。',
+    controls: [
+      {
+        type: 'select',
+        key: 'weather',
+        label: '气象结晶',
+        options: [
+          { value: 'clear', label: '晴朗沉晶' },
+          { value: 'cloudy', label: '多云浮絮' },
+          { value: 'storm', label: '暴风羽晶' },
+          { value: 'frost', label: '严寒冰蕨' },
+        ],
+      },
+      {
+        type: 'slider',
+        key: 'temperature',
+        label: '环境温度',
+        min: -5,
+        max: 30,
+        step: 1,
+        unit: '°C',
+        precision: 0,
+      },
+      {
+        type: 'select',
+        key: 'backlight',
+        label: '背光氛围',
+        options: [
+          { value: 'moonlight', label: '冷月银蓝' },
+          { value: 'amber', label: '暖烛琥珀' },
+          { value: 'aurora', label: '极光幽翠' },
+        ],
+      },
+      {
+        type: 'action',
+        key: 'shakeBottle',
+        label: '轻摇玻璃瓶',
+      },
+    ],
+    defaultValues: {
+      weather: 'storm',
+      temperature: 8,
+      backlight: 'moonlight',
+    },
+    loader: () => import('./storm-glass'),
   },
 ];
 

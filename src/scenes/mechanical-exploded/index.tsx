@@ -22,6 +22,8 @@ interface PartMeta {
   role: string;
 }
 
+type DriveMode = 'smooth' | 'high-beat';
+
 const PART_META: Record<string, PartMeta> = {
   mainplate: {
     id: 'mainplate',
@@ -510,18 +512,25 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
 
     const [selectedPart, setSelectedPart] = useState<PartMeta | null>(null);
     const [hoveredName, setHoveredName] = useState<string | null>(null);
+    const [powerReserveUi, setPowerReserveUi] = useState(78);
+    const [crownActive, setCrownActive] = useState(false);
 
     const stateRef = useRef({
       explodeTarget:
         typeof values.explode === 'number' ? values.explode : 0.15,
+      driveMode:
+        (values.driveMode === 'high-beat' ? 'high-beat' : 'smooth') as DriveMode,
       speed:
         values.speed !== undefined ? Number(values.speed) : 1,
+      realTime:
+        typeof values.realTime === 'boolean' ? values.realTime : false,
       cutawayBridge:
         typeof values.cutawayBridge === 'boolean' ? values.cutawayBridge : true,
       paused,
       muted,
       selectedPartId: null as string | null,
       hoveredPartId: null as string | null,
+      powerReserve: 78,
     });
 
     const resetFnRef = useRef<(() => void) | null>(null);
@@ -536,11 +545,15 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
     useEffect(() => {
       stateRef.current.explodeTarget =
         typeof values.explode === 'number' ? values.explode : 0.15;
+      stateRef.current.driveMode =
+        values.driveMode === 'high-beat' ? 'high-beat' : 'smooth';
       stateRef.current.speed =
         values.speed !== undefined ? Number(values.speed) : 1;
+      stateRef.current.realTime =
+        typeof values.realTime === 'boolean' ? values.realTime : false;
       stateRef.current.cutawayBridge =
         typeof values.cutawayBridge === 'boolean' ? values.cutawayBridge : true;
-    }, [values.explode, values.speed, values.cutawayBridge]);
+    }, [values.explode, values.driveMode, values.speed, values.realTime, values.cutawayBridge]);
 
     useEffect(() => {
       stateRef.current.paused = paused;
@@ -789,6 +802,80 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         mainplateGroup.add(j);
       }
       tagInteractivePart(mainplateGroup, 'mainplate');
+
+      // === Interactive Fluted Brass Winding Crown & Stem (mounted outside bezel rim r=3.52) ===
+      const crownAssembly = new THREE.Group();
+      crownAssembly.position.set(3.52, 0.04, 0);
+      mainplateGroup.add(crownAssembly);
+
+      // Case tube collar on bezel edge
+      const crownTube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.2, 0.24, 24),
+        darkSteelMat
+      );
+      crownTube.rotation.z = Math.PI / 2;
+      crownTube.position.x = 0.08;
+      crownTube.castShadow = true;
+      crownAssembly.add(crownTube);
+
+      // Winding stem shaft
+      const crownStem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.08, 0.36, 16),
+        darkSteelMat
+      );
+      crownStem.rotation.z = Math.PI / 2;
+      crownStem.position.x = 0.24;
+      crownAssembly.add(crownStem);
+
+      // Rotating fluted satin-brass crown head
+      const crownSpinGroup = new THREE.Group();
+      crownSpinGroup.position.x = 0.44;
+      crownAssembly.add(crownSpinGroup);
+
+      const crownMat = brassMat.clone();
+      const crownBody = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.31, 0.33, 0.26, 32),
+        crownMat
+      );
+      crownBody.rotation.z = Math.PI / 2;
+      crownBody.castShadow = true;
+      crownBody.receiveShadow = true;
+      crownSpinGroup.add(crownBody);
+
+      // 18 machined fluting ribs around circumference so rotation reads unmistakably
+      const fluteGeo = new THREE.BoxGeometry(0.24, 0.036, 0.042);
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2;
+        const rib = new THREE.Mesh(fluteGeo, goldMat);
+        rib.position.set(0, Math.cos(a) * 0.328, Math.sin(a) * 0.328);
+        rib.rotation.x = a;
+        crownSpinGroup.add(rib);
+      }
+
+      // Stepped outer face & tiny blued index marker dot
+      const crownCap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.29, 0.05, 24),
+        goldMat
+      );
+      crownCap.rotation.z = Math.PI / 2;
+      crownCap.position.x = 0.145;
+      crownSpinGroup.add(crownCap);
+
+      const crownDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.042, 12, 10),
+        bluedSteelMat
+      );
+      crownDot.position.set(0.165, 0.14, 0);
+      crownSpinGroup.add(crownDot);
+
+      // Generous invisible collider for effortless hover & vertical winding drag
+      const crownHitCollider = new THREE.Mesh(
+        new THREE.SphereGeometry(0.58, 12, 12),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      crownHitCollider.position.x = 0.06;
+      crownSpinGroup.add(crownHitCollider);
+
       root.add(mainplateGroup);
 
       // === 2. Mainspring Barrel ===
@@ -1119,17 +1206,21 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       balanceStaff.position.y = 0.06;
       balanceGroup.add(balanceStaff);
 
-      // Dynamic breathing concentric blue hairspring ribbon (zero GC per frame)
+      // Dynamic breathing concentric blue hairspring ribbon (zero GC, analytical normals)
       const HS_SEGS = 192;
       const HS_TURNS = 5.4;
       const hsPositions = new Float32Array((HS_SEGS + 1) * 2 * 3);
+      const hsNormals = new Float32Array((HS_SEGS + 1) * 2 * 3);
       const hsIndices: number[] = [];
       for (let i = 0; i < HS_SEGS; i++) {
         const v0 = i * 2;
         hsIndices.push(v0, v0 + 1, v0 + 2, v0 + 1, v0 + 3, v0 + 2);
       }
       const hsGeo = new THREE.BufferGeometry();
-      hsGeo.setAttribute('position', new THREE.BufferAttribute(hsPositions, 3));
+      const hsPosAttr = new THREE.BufferAttribute(hsPositions, 3);
+      const hsNormAttr = new THREE.BufferAttribute(hsNormals, 3);
+      hsGeo.setAttribute('position', hsPosAttr);
+      hsGeo.setAttribute('normal', hsNormAttr);
       hsGeo.setIndex(hsIndices);
       const hairspringMat = new THREE.MeshStandardMaterial({
         color: '#3477f5',
@@ -1143,27 +1234,36 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       hairspringMesh.position.y = 0.18;
       balanceGroup.add(hairspringMesh);
 
+      let lastHsAngle = Number.NaN;
       const updateHairspring = (oscAngle: number) => {
+        if (Math.abs(oscAngle - lastHsAngle) < 1e-4) return;
+        lastHsAngle = oscAngle;
         const breath = oscAngle * 0.068;
-        const posAttr = hsGeo.getAttribute('position') as THREE.BufferAttribute;
-        const arr = posAttr.array as Float32Array;
         for (let i = 0; i <= HS_SEGS; i++) {
           const u = i / HS_SEGS;
           const envelope = Math.sin(u * Math.PI); // pinned at collet (u=0) and stud (u=1)
           const r = 0.11 + u * 0.52 + breath * envelope * (0.4 + 0.6 * u);
           const a = u * Math.PI * 2 * HS_TURNS + oscAngle * (1 - u);
-          const x = Math.cos(a) * r;
-          const z = Math.sin(a) * r;
+          const ca = Math.cos(a);
+          const sa = Math.sin(a);
+          const x = ca * r;
+          const z = sa * r;
           const base = i * 6;
-          arr[base] = x;
-          arr[base + 1] = -0.022;
-          arr[base + 2] = z;
-          arr[base + 3] = x;
-          arr[base + 4] = 0.022;
-          arr[base + 5] = z;
+          hsPositions[base] = x;
+          hsPositions[base + 1] = -0.022;
+          hsPositions[base + 2] = z;
+          hsPositions[base + 3] = x;
+          hsPositions[base + 4] = 0.022;
+          hsPositions[base + 5] = z;
+          hsNormals[base] = ca;
+          hsNormals[base + 1] = 0;
+          hsNormals[base + 2] = sa;
+          hsNormals[base + 3] = ca;
+          hsNormals[base + 4] = 0;
+          hsNormals[base + 5] = sa;
         }
-        posAttr.needsUpdate = true;
-        hsGeo.computeVertexNormals();
+        hsPosAttr.needsUpdate = true;
+        hsNormAttr.needsUpdate = true;
       };
       updateHairspring(0);
       tagInteractivePart(balanceGroup, 'balanceWheel');
@@ -1270,16 +1370,20 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         Math.PI / CENTER_TEETH -
         (thetaBarrel0 - PHI_CENTER_TO_BARREL) * (BARREL_TEETH / CENTER_TEETH);
 
-      const applyGearAngles = (escapeAngle: number) => {
+      const applyGearAngles = (
+        escapeAngle: number,
+        trainAngle: number,
+        syncHandsToClock: boolean
+      ) => {
         escapeGroup.rotation.y = escapeAngle;
 
-        // Fourth wheel meshes with escape wheel
+        // Fourth wheel meshes smoothly with continuous upstream train angle
         const phiEF = PHI_FOURTH_TO_ESCAPE + Math.PI;
         const thetaFourth =
           phiEF +
           Math.PI +
           Math.PI / FOURTH_TEETH -
-          (escapeAngle - phiEF) * (ESCAPE_TEETH / FOURTH_TEETH);
+          (trainAngle - phiEF) * (ESCAPE_TEETH / FOURTH_TEETH);
         fourthGroup.rotation.y = thetaFourth;
 
         // Third wheel meshes with fourth wheel
@@ -1308,18 +1412,45 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           (thetaCenter - PHI_CENTER_TO_BARREL) * (CENTER_TEETH / BARREL_TEETH);
         barrelGroup.rotation.y = thetaBarrel;
 
-        // Minute / hour hands advance smoothly with center wheel
-        minuteHand.rotation.y = thetaCenter - thetaCenter0;
-        hourHand.rotation.y = (thetaCenter - thetaCenter0) * 0.25 + 1.05;
+        if (syncHandsToClock) {
+          const now = new Date();
+          const sec = now.getSeconds() + now.getMilliseconds() / 1000;
+          const min = now.getMinutes() + sec / 60;
+          const hr = (now.getHours() % 12) + min / 60;
+          // Dial convention: 12 o'clock is -Z (rotation.y = +PI/2), clockwise decreases angle
+          hourHand.rotation.y = Math.PI / 2 - (hr / 12) * Math.PI * 2;
+          minuteHand.rotation.y = Math.PI / 2 - (min / 60) * Math.PI * 2;
+          smallSeconds.rotation.y =
+            Math.PI / 2 - (sec / 60) * Math.PI * 2 - thetaFourth;
+        } else {
+          minuteHand.rotation.y = thetaCenter - thetaCenter0;
+          hourHand.rotation.y = (thetaCenter - thetaCenter0) * 0.25 + 1.05;
+          smallSeconds.rotation.y = 0;
+        }
       };
 
       // Kinematics state
-      const BEAT_HZ = 2.5; // 5 ticks/sec for tactile, legible horology
-      let beatPhase = 0;
-      let completedSteps = 0;
+      const SMOOTH_BEAT_HZ = 2.5; // serene Spring Drive harmonic resonance
+      const HIGH_BEAT_HZ = 4.0; // crisp 4 Hz (8 ticks/sec, 28,800 vph)
+      const ESCAPE_STEP = (Math.PI * 2) / ESCAPE_TEETH;
+      const HALF_TOOTH = ESCAPE_STEP * 0.5;
+      let stepAccum = 0; // monotonic continuous beat count across mode switches
       let prevBeatIdx = 0;
+      let displayedEscapeAngle = 0;
+      let crownSpinAngle = 0;
+      let mainspringTwist = 0;
+      let ratchetAccum = 0;
+      let lastReportedPower = 78;
+      let powerUiTimer = 0;
       let currentExplode = stateRef.current.explodeTarget;
       let currentBridgeOpacity = stateRef.current.cutawayBridge ? 0.34 : 1;
+
+      const applyMainspringVisual = (powerPct: number) => {
+        // Coils tighten subtly as power reserve rises from 0% to 100%
+        const coilScale = 1.0 - (powerPct / 100) * 0.22;
+        mainspring.scale.set(coilScale, 1, coilScale);
+        mainspring.rotation.y = mainspringTwist;
+      };
 
       const applyExplode = (e: number) => {
         mainplateGroup.position.y = -e * 0.48;
@@ -1329,20 +1460,37 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         fourthGroup.position.y = 0.28 + e * 1.54;
         escapeGroup.position.y = 0.28 + e * 1.88;
         palletGroup.position.y = 0.28 + e * 2.12;
-        balanceGroup.position.y = 0.50 + e * 2.48;
+        balanceGroup.position.y = 0.5 + e * 2.48;
         handsGroup.position.y = 0.72 + e * 2.86;
         bridgeGroup.position.y = 0.62 + e * 3.28;
         guideLineMat.opacity = Math.min(0.45, Math.max(0, (e - 0.04) * 0.65));
       };
 
-      applyGearAngles(0);
+      applyGearAngles(0, 0, stateRef.current.realTime);
+      applyMainspringVisual(stateRef.current.powerReserve);
       applyExplode(currentExplode);
 
-      // Raycasting for interactive part highlight
+      // Raycasting for interactive part highlight + brass winding crown
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       let pointerDownX = 0;
       let pointerDownY = 0;
+      let draggingCrown = false;
+      let hoveringCrown = false;
+      let lastCrownY = 0;
+      let suppressNextClick = false;
+
+      const setCrownUiActive = (active: boolean) => {
+        setCrownActive((prev) => (prev === active ? prev : active));
+      };
+
+      const hitTestCrown = (clientX: number, clientY: number): boolean => {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        return raycaster.intersectObject(crownSpinGroup, true).length > 0;
+      };
 
       const hitTestPart = (clientX: number, clientY: number): string | null => {
         const rect = canvas.getBoundingClientRect();
@@ -1358,11 +1506,65 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       };
 
       const onPointerDown = (ev: PointerEvent) => {
+        if (hitTestCrown(ev.clientX, ev.clientY)) {
+          draggingCrown = true;
+          suppressNextClick = true;
+          lastCrownY = ev.clientY;
+          controls.enabled = false;
+          canvas.style.cursor = 'ns-resize';
+          setCrownUiActive(true);
+          ev.stopPropagation();
+          return;
+        }
         pointerDownX = ev.clientX;
         pointerDownY = ev.clientY;
       };
 
       const onPointerMove = (ev: PointerEvent) => {
+        if (draggingCrown) {
+          const dy = lastCrownY - ev.clientY; // drag up = wind tighter
+          lastCrownY = ev.clientY;
+          crownSpinAngle += dy * 0.036;
+          crownSpinGroup.rotation.x = crownSpinAngle;
+          if (dy > 0) {
+            stateRef.current.powerReserve = Math.min(
+              100,
+              stateRef.current.powerReserve + dy * 0.28
+            );
+            mainspringTwist += dy * 0.015;
+            ratchetAccum += dy * 0.036;
+            while (ratchetAccum >= 0.3) {
+              ratchetAccum -= 0.3;
+              if (!stateRef.current.muted) {
+                sound.playRatchetClick();
+              }
+            }
+            const rounded = Math.round(stateRef.current.powerReserve);
+            if (rounded !== lastReportedPower) {
+              lastReportedPower = rounded;
+              setPowerReserveUi(rounded);
+            }
+            applyMainspringVisual(stateRef.current.powerReserve);
+          }
+          if (stateRef.current.paused) {
+            renderer.render(scene, camera);
+          }
+          return;
+        }
+
+        const overCrown = hitTestCrown(ev.clientX, ev.clientY);
+        if (overCrown !== hoveringCrown) {
+          hoveringCrown = overCrown;
+          setCrownUiActive(overCrown);
+          if (overCrown) {
+            stateRef.current.hoveredPartId = null;
+            setHoveredName(null);
+            canvas.style.cursor = 'ns-resize';
+            return;
+          }
+        }
+        if (overCrown) return;
+
         const id = hitTestPart(ev.clientX, ev.clientY);
         if (id !== stateRef.current.hoveredPartId) {
           stateRef.current.hoveredPartId = id;
@@ -1372,6 +1574,19 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       };
 
       const onPointerUp = (ev: PointerEvent) => {
+        if (draggingCrown) {
+          draggingCrown = false;
+          controls.enabled = true;
+          const stillOver = hitTestCrown(ev.clientX, ev.clientY);
+          hoveringCrown = stillOver;
+          setCrownUiActive(stillOver);
+          canvas.style.cursor = stillOver ? 'ns-resize' : 'grab';
+          return;
+        }
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
         const dist = Math.hypot(ev.clientX - pointerDownX, ev.clientY - pointerDownY);
         if (dist > 5) return; // ignore orbit drags
         const id = hitTestPart(ev.clientX, ev.clientY);
@@ -1382,9 +1597,9 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         }
       };
 
-      canvas.addEventListener('pointerdown', onPointerDown);
-      canvas.addEventListener('pointermove', onPointerMove);
-      canvas.addEventListener('pointerup', onPointerUp);
+      canvas.addEventListener('pointerdown', onPointerDown, true);
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
 
       const handleResize = () => {
         resizeDioramaRenderer(renderer, camera, container.clientWidth, container.clientHeight);
@@ -1411,10 +1626,14 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
             mat.emissiveIntensity += (targetEmissive - mat.emissiveIntensity) * 0.16;
           }
         }
+        // Subtle warm highlight on brass crown when hovered or winding
+        crownMat.emissive.set('#f5c76b');
+        const crownTarget = draggingCrown ? 0.42 : hoveringCrown ? 0.2 : 0;
+        crownMat.emissiveIntensity += (crownTarget - crownMat.emissiveIntensity) * 0.2;
       };
 
       const stepFrame = (dt: number) => {
-        const { explodeTarget, speed, cutawayBridge } = stateRef.current;
+        const { explodeTarget, driveMode, speed, realTime, cutawayBridge } = stateRef.current;
 
         // Smooth explode interpolation
         currentExplode += (explodeTarget - currentExplode) * Math.min(1, dt * 8);
@@ -1428,36 +1647,76 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           mat.depthWrite = currentBridgeOpacity > 0.72;
         }
 
-        // Balance wheel & Swiss escapement tick kinematics
-        if (speed > 0) {
-          beatPhase += dt * BEAT_HZ * 2 * speed;
-          const beatIdx = Math.floor(beatPhase);
-          const frac = beatPhase - beatIdx;
+        // Power reserve drains gently while running (unless realTime sync is active)
+        let torqueFactor = 1.0;
+        if (speed > 0 && !realTime) {
+          if (stateRef.current.powerReserve > 0) {
+            stateRef.current.powerReserve = Math.max(
+              0,
+              stateRef.current.powerReserve - dt * 0.55 * speed
+            );
+          }
+          // Soft coast-down only in the last 5% of reserve
+          torqueFactor = Math.min(1, stateRef.current.powerReserve / 5);
+          powerUiTimer += dt;
+          if (powerUiTimer >= 0.25) {
+            powerUiTimer = 0;
+            const rounded = Math.round(stateRef.current.powerReserve);
+            if (rounded !== lastReportedPower) {
+              lastReportedPower = rounded;
+              setPowerReserveUi(rounded);
+            }
+          }
+        }
+        applyMainspringVisual(stateRef.current.powerReserve);
+
+        const effectiveSpeed = realTime ? Math.max(speed, 0.2) : speed * torqueFactor;
+        const isHighBeat = driveMode === 'high-beat';
+
+        // Balance wheel & escapement kinematics
+        if (effectiveSpeed > 0.001) {
+          const beatHz = isHighBeat ? HIGH_BEAT_HZ : SMOOTH_BEAT_HZ;
+          stepAccum += dt * beatHz * 2 * effectiveSpeed;
+          const beatIdx = Math.floor(stepAccum);
+          const frac = stepAccum - beatIdx;
+
           if (beatIdx !== prevBeatIdx) {
-            completedSteps += beatIdx - prevBeatIdx;
             prevBeatIdx = beatIdx;
-            if (!stateRef.current.muted) {
+            if (isHighBeat && !stateRef.current.muted) {
               sound.playBrassTick(beatIdx % 2 === 0);
             }
           }
 
-          // Smooth balance oscillation (amplitude ~2.1 rad)
-          const balanceOsc = Math.sin(beatPhase * Math.PI) * 2.15;
+          // Continuous resonant oscillation for golden balance wheel & blue hairspring
+          const balanceOsc = Math.sin(stepAccum * Math.PI) * (isHighBeat ? 2.15 : 1.95);
           balanceSpinGroup.rotation.y = balanceOsc;
           updateHairspring(balanceOsc * 0.55);
 
-          // Pallet fork snaps over during impulse window
-          const forkSign = beatIdx % 2 === 0 ? 1 : -1;
-          const snap = Math.min(1, frac / 0.22);
-          const easedSnap = 1 - Math.pow(1 - snap, 3);
-          const forkAngle =
-            (-forkSign + forkSign * 2 * easedSnap) * 0.18;
-          palletGroup.rotation.y = forkAngle;
+          // Smooth uniform upstream gear train angle (zero stop-start stutter in both modes)
+          const smoothTrainAngle = -stepAccum * HALF_TOOTH;
 
-          // Escape wheel steps strictly half a tooth per beat with crisp impulse curve
-          const escapeStep = (Math.PI * 2) / ESCAPE_TEETH;
-          const escapeAngle = -(completedSteps + easedSnap) * (escapeStep * 0.5);
-          applyGearAngles(escapeAngle);
+          if (isHighBeat) {
+            // Crisp eased half-tooth impulse ONLY on escape wheel & pallet fork
+            const forkSign = beatIdx % 2 === 0 ? 1 : -1;
+            const t = Math.min(1, frac / 0.28);
+            const eased = t * t * (3 - 2 * t);
+            const forkAngle = (-forkSign + forkSign * 2 * eased) * 0.175;
+            palletGroup.rotation.y += (forkAngle - palletGroup.rotation.y) * Math.min(1, dt * 28);
+
+            const pulsedEscape = -(beatIdx + eased) * HALF_TOOTH;
+            displayedEscapeAngle +=
+              (pulsedEscape - displayedEscapeAngle) * Math.min(1, dt * 26);
+          } else {
+            // Spring Drive mode: entire train & escape wheel glide seamlessly
+            const gentleFork = Math.sin(stepAccum * Math.PI) * 0.12;
+            palletGroup.rotation.y += (gentleFork - palletGroup.rotation.y) * Math.min(1, dt * 14);
+            displayedEscapeAngle +=
+              (smoothTrainAngle - displayedEscapeAngle) * Math.min(1, dt * 16);
+          }
+
+          applyGearAngles(displayedEscapeAngle, smoothTrainAngle, realTime);
+        } else if (realTime) {
+          applyGearAngles(displayedEscapeAngle, -stepAccum * HALF_TOOTH, true);
         }
 
         updateHighlightEmissive();
@@ -1491,6 +1750,10 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         camera.position.copy(DEFAULT_CAM_POS);
         controls.target.copy(DEFAULT_CAM_TARGET);
         controls.update();
+        stateRef.current.powerReserve = 78;
+        lastReportedPower = 78;
+        setPowerReserveUi(78);
+        applyMainspringVisual(78);
         stepFrame(0.016);
       };
 
@@ -1502,9 +1765,9 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
           cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        canvas.removeEventListener('pointerdown', onPointerDown);
-        canvas.removeEventListener('pointermove', onPointerMove);
-        canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('pointerdown', onPointerDown, true);
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
         resizeObserver.disconnect();
         window.removeEventListener('resize', handleResize);
         controls.dispose();
@@ -1518,6 +1781,7 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
         chapterTex.dispose();
         rhodiumPlateMat.dispose();
         rhodiumWheelMat.dispose();
+        crownMat.dispose();
         bridgeMat.dispose();
         disposeThreeScene(scene, renderer);
       };
@@ -1527,36 +1791,60 @@ const MechanicalExploded = forwardRef<SceneHandle, SceneProps>(
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full outline-none" />
 
-        {/* Subtle hover label when moving over parts before clicking */}
-        {!selectedPart && hoveredName && (
-          <div className="pointer-events-none absolute bottom-5 left-5 rounded-full border border-amber-200/20 bg-neutral-950/65 px-3.5 py-1.5 text-xs tracking-wide text-amber-100/90 backdrop-blur-md">
-            {hoveredName} · 点击查看结构说明
-          </div>
-        )}
-
-        {/* Restrained floating caption pill for clicked part */}
-        {selectedPart && (
-          <div className="pointer-events-auto absolute bottom-5 left-5 max-w-sm rounded-xl border border-amber-200/25 bg-neutral-950/75 px-4 py-2.5 text-neutral-100 shadow-xl backdrop-blur-md">
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-xs font-semibold tracking-wide text-amber-200">
-                {selectedPart.name}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  stateRef.current.selectedPartId = null;
-                  setSelectedPart(null);
-                }}
-                className="text-[10px] text-neutral-400 transition hover:text-neutral-200"
-              >
-                收起
-              </button>
+        {/* Bottom-center restrained HUD stack: power reserve bar + hover/part caption */}
+        <div className="pointer-events-none absolute bottom-16 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2 md:bottom-4">
+          {/* Restrained floating caption pill for clicked part */}
+          {selectedPart && (
+            <div className="pointer-events-auto max-w-sm rounded-xl border border-amber-200/25 bg-neutral-950/75 px-4 py-2.5 text-neutral-100 shadow-xl backdrop-blur-md">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-xs font-semibold tracking-wide text-amber-200">
+                  {selectedPart.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stateRef.current.selectedPartId = null;
+                    setSelectedPart(null);
+                  }}
+                  className="text-[10px] text-neutral-400 transition hover:text-neutral-200"
+                >
+                  收起
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-neutral-300">
+                {selectedPart.role}
+              </p>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-neutral-300">
-              {selectedPart.role}
-            </p>
+          )}
+
+          {/* Subtle hover label when moving over parts before clicking */}
+          {!selectedPart && hoveredName && (
+            <div className="rounded-full border border-amber-200/20 bg-neutral-950/65 px-3.5 py-1.5 text-xs tracking-wide text-amber-100/90 backdrop-blur-md">
+              {hoveredName} · 点击查看结构说明
+            </div>
+          )}
+
+          {/* Minimal brass power-reserve line widget */}
+          <div className="flex items-center gap-2.5 rounded-full border border-amber-200/18 bg-neutral-950/60 px-3 py-1.5 backdrop-blur-md">
+            <span className="text-[10px] tracking-wider text-neutral-400">
+              动力
+            </span>
+            <div className="relative h-[3px] w-16 overflow-hidden rounded-full bg-neutral-700/70">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-500/80 to-amber-200/95 transition-[width] duration-150"
+                style={{ width: `${Math.max(0, Math.min(100, powerReserveUi))}%` }}
+              />
+            </div>
+            <span className="w-7 text-right font-mono text-[10px] tabular-nums text-amber-100/90">
+              {powerReserveUi}%
+            </span>
+            {crownActive && (
+              <span className="border-l border-amber-200/15 pl-2.5 text-[10px] tracking-wide text-amber-200/85">
+                拖动右侧表冠上链
+              </span>
+            )}
           </div>
-        )}
+        </div>
       </div>
     );
   }

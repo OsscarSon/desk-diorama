@@ -15,6 +15,8 @@ import { DioramaSound } from '../../utils/sound';
 
 type SurfaceMode = 'sand' | 'water';
 type RakeProngs = '1' | '3' | '5';
+type ToolMode = 'rake' | 'move-stone';
+type SeasonMode = 'none' | 'sakura' | 'snow';
 
 const TRAY_W = 11.2;
 const TRAY_D = 7.6;
@@ -38,7 +40,7 @@ interface Obstacle {
   angle: number;
 }
 
-const OBSTACLES: Obstacle[] = [
+const DEFAULT_OBSTACLES: ReadonlyArray<Obstacle> = [
   // Main standing rock (left-center island)
   { x: -2.25, z: -0.65, rx: 0.78, rz: 0.62, angle: 0.25 },
   // Companion leaning rock
@@ -62,10 +64,14 @@ function obstacleSignedDist(x: number, z: number, obs: Obstacle): number {
   return Math.sqrt(lx * lx + lz * lz) - 1.0;
 }
 
-function minObstacleDist(x: number, z: number): number {
+function minObstacleDist(
+  x: number,
+  z: number,
+  obstacles: ReadonlyArray<Obstacle>
+): number {
   let d = Infinity;
-  for (let i = 0; i < OBSTACLES.length; i++) {
-    const od = obstacleSignedDist(x, z, OBSTACLES[i]);
+  for (let i = 0; i < obstacles.length; i++) {
+    const od = obstacleSignedDist(x, z, obstacles[i]);
     if (od < d) d = od;
   }
   return d;
@@ -99,6 +105,15 @@ function parseSunAngle(v: unknown): number {
   return 28;
 }
 
+function parseToolMode(v: unknown): ToolMode {
+  return v === 'move-stone' ? 'move-stone' : 'rake';
+}
+
+function parseSeason(v: unknown): SeasonMode {
+  if (v === 'none' || v === 'sakura' || v === 'snow') return v;
+  return 'sakura';
+}
+
 function packHeightToTexture(
   height: Float32Array,
   aoMask: Uint8Array,
@@ -119,18 +134,35 @@ function packHeightToTexture(
   texture.needsUpdate = true;
 }
 
-function buildObstacleMasks(aoMask: Uint8Array, solidMask: Uint8Array): void {
+function buildObstacleMasks(
+  aoMask: Uint8Array,
+  solidMask: Uint8Array,
+  obstacles: ReadonlyArray<Obstacle>,
+  liftedIndex = -1
+): void {
   for (let j = 0; j < GRID_H; j++) {
     // j = 0 maps to uv.y = 0 -> world z = +HALF_D (PlaneGeometry rotated -PI/2 on X)
     const z = (0.5 - (j + 0.5) / GRID_H) * TRAY_D;
     for (let i = 0; i < GRID_W; i++) {
       const x = ((i + 0.5) / GRID_W - 0.5) * TRAY_W;
       const idx = j * GRID_W + i;
-      const od = minObstacleDist(x, z);
-      solidMask[idx] = od < -0.04 ? 1 : 0;
+      let solid = 0;
+      let obsAO = 1;
+      for (let k = 0; k < obstacles.length; k++) {
+        const od = obstacleSignedDist(x, z, obstacles[k]);
+        if (k === liftedIndex) {
+          // Soft hovering shadow halo while stone/lantern is lifted
+          const hoverAO = od < 0 ? 0.68 : Math.min(1, 0.68 + od * 0.65);
+          if (hoverAO < obsAO) obsAO = hoverAO;
+        } else {
+          if (od < -0.04) solid = 1;
+          const groundedAO = od < 0 ? 0.35 : Math.min(1, 0.35 + od * 0.95);
+          if (groundedAO < obsAO) obsAO = groundedAO;
+        }
+      }
+      solidMask[idx] = solid;
 
-      // Ambient occlusion around obstacles + subtle edge vignette at tray frame
-      const obsAO = od < 0 ? 0.35 : Math.min(1, 0.35 + od * 0.95);
+      // Subtle edge vignette at tray frame
       const edgeX = Math.min(HALF_W - Math.abs(x), HALF_W) / 0.85;
       const edgeZ = Math.min(HALF_D - Math.abs(z), HALF_D) / 0.85;
       const edgeAO = Math.min(1, 0.72 + Math.min(edgeX, edgeZ) * 0.28);
@@ -144,7 +176,10 @@ function buildObstacleMasks(aoMask: Uint8Array, solidMask: Uint8Array): void {
  * serene sweeping horizontal lines flowing around concentric rings
  * radiating outward from the rock cluster and Yukimi-dōrō lantern.
  */
-function fillZenDefaultPattern(height: Float32Array): void {
+function fillZenDefaultPattern(
+  height: Float32Array,
+  obstacles: ReadonlyArray<Obstacle>
+): void {
   for (let j = 0; j < GRID_H; j++) {
     // j = 0 maps to uv.y = 0 -> world z = +HALF_D
     const z = (0.5 - (j + 0.5) / GRID_H) * TRAY_D;
@@ -178,7 +213,7 @@ function fillZenDefaultPattern(height: Float32Array): void {
       h = THREE.MathUtils.lerp(h, ringLantern, wLantern);
 
       // Slightly flatten directly under rocks and lantern base
-      const od = minObstacleDist(x, z);
+      const od = minObstacleDist(x, z, obstacles);
       const obsFade = THREE.MathUtils.smoothstep(od, -0.05, 0.22);
       h *= obsFade;
 
@@ -568,6 +603,81 @@ function createSoftMoteTexture(): THREE.CanvasTexture {
   return t;
 }
 
+function createSakuraPetalGeometry(): THREE.BufferGeometry {
+  // Delicate slightly cupped, notched cherry-blossom petal ellipse
+  const shape = new THREE.Shape();
+  shape.moveTo(0, -0.095);
+  shape.bezierCurveTo(0.068, -0.078, 0.088, 0.015, 0.042, 0.076);
+  shape.bezierCurveTo(0.022, 0.092, 0.01, 0.082, 0, 0.056);
+  shape.bezierCurveTo(-0.01, 0.082, -0.022, 0.092, -0.042, 0.076);
+  shape.bezierCurveTo(-0.088, 0.015, -0.068, -0.078, 0, -0.095);
+
+  const geom = new THREE.ShapeGeometry(shape, 5);
+  const pos = geom.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    // Gentle organic cup & curl along tip
+    const zCurl = (px * px) * 5.2 - (py * py) * 1.8;
+    pos.setZ(i, zCurl);
+  }
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function createSnowflakeGeometry(): THREE.BufferGeometry {
+  // Crisp miniature 6-pointed star flake silhouette
+  const shape = new THREE.Shape();
+  const points = 12;
+  const outer = 0.075;
+  const inner = 0.032;
+  for (let i = 0; i < points; i++) {
+    const r = i % 2 === 0 ? outer : inner;
+    const a = (i / points) * Math.PI * 2;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  }
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape, 1);
+}
+
+interface DraggableProp {
+  index: number;
+  kind: 'rock' | 'lantern';
+  object: THREE.Object3D;
+  pickTargets: THREE.Object3D[];
+  baseY: number;
+  curYOffset: number;
+  targetX: number;
+  targetZ: number;
+  defaultX: number;
+  defaultZ: number;
+  clearanceR: number;
+}
+
+interface SeasonParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  spinX: number;
+  spinY: number;
+  spinZ: number;
+  swayPhase: number;
+  baseScale: number;
+  floating: boolean;
+  floatAge: number;
+  floatLife: number;
+  rippleDone: boolean;
+}
+
 const SURFACE_VERT = /* glsl */ `
   uniform sampler2D uHeightTex;
   uniform vec2 uGridSize;
@@ -805,12 +915,16 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       surfaceMode: SurfaceMode;
       rakeProngs: RakeProngs;
       sunAngle: number;
+      toolMode: ToolMode;
+      season: SeasonMode;
     }>({
       paused,
       muted,
       surfaceMode: parseSurfaceMode(values.surfaceMode),
       rakeProngs: parseRakeProngs(values.rakeProngs),
       sunAngle: parseSunAngle(values.sunAngle),
+      toolMode: parseToolMode(values.toolMode),
+      season: parseSeason(values.season),
     });
 
     const apiRef = useRef<{
@@ -830,8 +944,16 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       stateRef.current.surfaceMode = parseSurfaceMode(values.surfaceMode);
       stateRef.current.rakeProngs = parseRakeProngs(values.rakeProngs);
       stateRef.current.sunAngle = parseSunAngle(values.sunAngle);
+      stateRef.current.toolMode = parseToolMode(values.toolMode);
+      stateRef.current.season = parseSeason(values.season);
       apiRef.current?.syncParams();
-    }, [values.surfaceMode, values.rakeProngs, values.sunAngle]);
+    }, [
+      values.surfaceMode,
+      values.rakeProngs,
+      values.sunAngle,
+      values.toolMode,
+      values.season,
+    ]);
 
     useEffect(() => {
       stateRef.current.paused = paused;
@@ -1039,6 +1161,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       }
 
       // === Heightfield Simulation Arrays ===
+      const obstacles: Obstacle[] = DEFAULT_OBSTACLES.map((o) => ({ ...o }));
       const sandHeight = new Float32Array(CELL_COUNT);
       const waveCurr = new Float32Array(CELL_COUNT);
       const wavePrev = new Float32Array(CELL_COUNT);
@@ -1047,8 +1170,8 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       const solidMask = new Uint8Array(CELL_COUNT);
       const texData = new Uint8Array(CELL_COUNT * 4);
 
-      buildObstacleMasks(aoMask, solidMask);
-      fillZenDefaultPattern(sandHeight);
+      buildObstacleMasks(aoMask, solidMask, obstacles);
+      fillZenDefaultPattern(sandHeight, obstacles);
 
       const heightTex = new THREE.DataTexture(
         texData,
@@ -1107,6 +1230,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       trayGroup.add(hitPlane);
 
       // === 5 Mossy Dark Granite Rocks ===
+      const draggableProps: DraggableProp[] = [];
       const rockSpecs = [
         { x: -2.25, y: SAND_BASE_Y + 0.24, z: -0.65, rx: 0.72, ry: 0.92, rz: 0.54, rotY: 0.25, seed: 1.3, moss: 0.78 },
         { x: -1.35, y: SAND_BASE_Y + 0.14, z: -0.25, rx: 0.5, ry: 0.58, rz: 0.42, rotY: -0.4, seed: 3.7, moss: 0.65 },
@@ -1114,18 +1238,79 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         { x: 1.95, y: SAND_BASE_Y + 0.14, z: 1.15, rx: 0.62, ry: 0.5, rz: 0.46, rotY: -0.28, seed: 8.4, moss: 0.68 },
         { x: 2.75, y: SAND_BASE_Y + 0.07, z: 0.85, rx: 0.38, ry: 0.3, rz: 0.32, rotY: 0.5, seed: 11.2, moss: 0.6 },
       ];
-      for (const r of rockSpecs) {
+      rockSpecs.forEach((r, idx) => {
         const rock = createRockMesh(r.seed, r.rx, r.ry, r.rz, r.moss);
         rock.position.set(r.x, r.y, r.z);
         rock.rotation.y = r.rotY;
+        rock.userData.propIndex = idx;
         trayGroup.add(rock);
-      }
+        const obs = DEFAULT_OBSTACLES[idx];
+        draggableProps.push({
+          index: idx,
+          kind: 'rock',
+          object: rock,
+          pickTargets: [rock],
+          baseY: r.y,
+          curYOffset: 0,
+          targetX: r.x,
+          targetZ: r.z,
+          defaultX: r.x,
+          defaultZ: r.z,
+          clearanceR: Math.max(obs.rx, obs.rz),
+        });
+      });
 
       // === Yukimi-dōrō Stone Lantern ===
       const lantern = createYukimiLantern();
-      lantern.group.position.set(2.55, SAND_BASE_Y - 0.02, -1.35);
+      const lanternBaseY = SAND_BASE_Y - 0.02;
+      lantern.group.position.set(2.55, lanternBaseY, -1.35);
       lantern.group.rotation.y = -0.35;
       trayGroup.add(lantern.group);
+
+      const lanternIdx = 5;
+      const lanternTargets: THREE.Object3D[] = [];
+      lantern.group.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.userData.propIndex = lanternIdx;
+          lanternTargets.push(child);
+        }
+      });
+      const lanternObs = DEFAULT_OBSTACLES[lanternIdx];
+      draggableProps.push({
+        index: lanternIdx,
+        kind: 'lantern',
+        object: lantern.group,
+        pickTargets: lanternTargets,
+        baseY: lanternBaseY,
+        curYOffset: 0,
+        targetX: lanternObs.x,
+        targetZ: lanternObs.z,
+        defaultX: lanternObs.x,
+        defaultZ: lanternObs.z,
+        clearanceR: Math.max(lanternObs.rx, lanternObs.rz),
+      });
+
+      const allPickTargets: THREE.Object3D[] = [];
+      for (const p of draggableProps) {
+        for (const t of p.pickTargets) allPickTargets.push(t);
+      }
+
+      // Subtle tactile ring highlighting hovered/dragged stone in move-stone mode
+      const moveRingMat = new THREE.MeshBasicMaterial({
+        color: '#f2d9a6',
+        transparent: true,
+        opacity: 0.68,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const moveRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.94, 1.08, 36),
+        moveRingMat
+      );
+      moveRing.rotation.x = -Math.PI / 2;
+      moveRing.position.y = SAND_BASE_Y + 0.04;
+      moveRing.visible = false;
+      trayGroup.add(moveRing);
 
       // === 2 Miniature Bonsai Pine Trees framing opposite corners ===
       const bonsaiLeft = createBonsaiPine(2, 1);
@@ -1229,6 +1414,246 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       const motes = new THREE.Points(moteGeom, moteMat);
       scene.add(motes);
 
+      // === Seasonal Falling Sakura Petals & Snowflakes (InstancedMesh) ===
+      const SEASON_COUNT = 96;
+      const sakuraGeom = createSakuraPetalGeometry();
+      const sakuraMat = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.72,
+        metalness: 0.0,
+        emissive: '#4d2230',
+        emissiveIntensity: 0.22,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+      });
+      const sakuraMesh = new THREE.InstancedMesh(sakuraGeom, sakuraMat, SEASON_COUNT);
+      sakuraMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+      const snowGeom = createSnowflakeGeometry();
+      const snowMat = new THREE.MeshBasicMaterial({
+        color: '#f4f8ff',
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const snowMesh = new THREE.InstancedMesh(snowGeom, snowMat, SEASON_COUNT);
+      snowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+      const petalPalette = [
+        new THREE.Color('#f9cdd9'),
+        new THREE.Color('#f5b2c7'),
+        new THREE.Color('#fde2ea'),
+        new THREE.Color('#f09bb7'),
+      ];
+      const seasonParticles: SeasonParticle[] = [];
+      const respawnParticle = (p: SeasonParticle, randomHeight = false) => {
+        p.x = (Math.random() - 0.5) * (TRAY_W + 2.6);
+        p.y = randomHeight ? 0.85 + Math.random() * 5.8 : 5.6 + Math.random() * 2.2;
+        p.z = (Math.random() - 0.5) * (TRAY_D + 2.4);
+        p.vx = 0.16 + Math.random() * 0.2;
+        p.vy = -(0.34 + Math.random() * 0.26);
+        p.vz = (Math.random() - 0.5) * 0.16;
+        p.rx = Math.random() * Math.PI * 2;
+        p.ry = Math.random() * Math.PI * 2;
+        p.rz = Math.random() * Math.PI * 2;
+        p.spinX = (Math.random() - 0.5) * 2.2;
+        p.spinY = (Math.random() - 0.5) * 1.9;
+        p.spinZ = (Math.random() - 0.5) * 2.4;
+        p.swayPhase = Math.random() * Math.PI * 2;
+        p.baseScale = 0.72 + Math.random() * 0.62;
+        p.floating = false;
+        p.floatAge = 0;
+        p.floatLife = 2.2 + Math.random() * 1.8;
+        p.rippleDone = false;
+      };
+
+      for (let i = 0; i < SEASON_COUNT; i++) {
+        const p: SeasonParticle = {
+          x: 0,
+          y: 0,
+          z: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          rx: 0,
+          ry: 0,
+          rz: 0,
+          spinX: 0,
+          spinY: 0,
+          spinZ: 0,
+          swayPhase: 0,
+          baseScale: 1,
+          floating: false,
+          floatAge: 0,
+          floatLife: 2.5,
+          rippleDone: false,
+        };
+        respawnParticle(p, true);
+        seasonParticles.push(p);
+        sakuraMesh.setColorAt(i, petalPalette[i % petalPalette.length]);
+      }
+      if (sakuraMesh.instanceColor) {
+        sakuraMesh.instanceColor.needsUpdate = true;
+      }
+      scene.add(sakuraMesh);
+      scene.add(snowMesh);
+
+      const dummyObj = new THREE.Object3D();
+      const applySeasonVisibility = () => {
+        const season = stateRef.current.season;
+        sakuraMesh.visible = season === 'sakura';
+        snowMesh.visible = season === 'snow';
+        moteMat.opacity = season === 'none' ? 0.55 : season === 'sakura' ? 0.34 : 0.24;
+      };
+
+      const sampleWaveHeight = (wx: number, wz: number): number => {
+        const gx = Math.max(
+          1,
+          Math.min(GRID_W - 2, Math.round(((wx + HALF_W) / TRAY_W) * GRID_W - 0.5))
+        );
+        const gz = Math.max(
+          1,
+          Math.min(GRID_H - 2, Math.round(((HALF_D - wz) / TRAY_D) * GRID_H - 0.5))
+        );
+        return waveCurr[gz * GRID_W + gx];
+      };
+
+      const updateSeasonMatrices = (
+        dt: number,
+        elapsedSec: number,
+        advanceMotion: boolean
+      ) => {
+        const season = stateRef.current.season;
+        if (season === 'none') return;
+        const isSakura = season === 'sakura';
+        const isWater = stateRef.current.surfaceMode === 'water';
+        const activeMesh = isSakura ? sakuraMesh : snowMesh;
+        const cellDx = (TRAY_W / GRID_W) * 2.0;
+        const cellDz = (TRAY_D / GRID_H) * 2.0;
+
+        for (let i = 0; i < SEASON_COUNT; i++) {
+          const p = seasonParticles[i];
+          if (advanceMotion) {
+            if (!p.floating) {
+              const speedFactor = isSakura ? 1.0 : 1.18;
+              const swayAmp = isSakura ? 0.34 : 0.16;
+              p.x +=
+                (p.vx * 0.72 + Math.sin(elapsedSec * 1.15 + p.swayPhase) * swayAmp) *
+                dt;
+              p.z +=
+                (p.vz + Math.cos(elapsedSec * 0.92 + p.swayPhase * 1.3) * swayAmp * 0.75) *
+                dt;
+              p.y += p.vy * speedFactor * dt;
+
+              p.rx += p.spinX * (isSakura ? 1.0 : 0.45) * dt;
+              p.ry += p.spinY * (isSakura ? 1.0 : 0.65) * dt;
+              p.rz += p.spinZ * (isSakura ? 1.0 : 0.45) * dt;
+
+              if (p.y <= SAND_BASE_Y + 0.04) {
+                const inTray =
+                  Math.abs(p.x) < HALF_W - 0.18 && Math.abs(p.z) < HALF_D - 0.18;
+                if (
+                  isWater &&
+                  inTray &&
+                  minObstacleDist(p.x, p.z, obstacles) > 0.14
+                ) {
+                  p.floating = true;
+                  p.floatAge = 0;
+                  p.vx *= 0.25;
+                  p.vz *= 0.25;
+                  p.rx = Math.PI * 0.5;
+                  p.rz = 0;
+                  p.y = SAND_BASE_Y + 0.025;
+                  if (!p.rippleDone && i % 4 === 0) {
+                    disturbWater(p.x, p.z, 0.032, 0.14);
+                    p.rippleDone = true;
+                  }
+                } else {
+                  respawnParticle(p, false);
+                }
+              }
+            } else {
+              // Floating on water: drift outward along local water-wave heightfield gradient!
+              if (!isWater) {
+                respawnParticle(p, false);
+              } else {
+                p.floatAge += dt;
+                const gx = Math.max(
+                  1,
+                  Math.min(
+                    GRID_W - 2,
+                    Math.round(((p.x + HALF_W) / TRAY_W) * GRID_W - 0.5)
+                  )
+                );
+                const gz = Math.max(
+                  1,
+                  Math.min(
+                    GRID_H - 2,
+                    Math.round(((HALF_D - p.z) / TRAY_D) * GRID_H - 0.5)
+                  )
+                );
+                const idx = gz * GRID_W + gx;
+                const dhdx = (waveCurr[idx + 1] - waveCurr[idx - 1]) / cellDx;
+                // j increases toward -Z
+                const dhdz =
+                  -(waveCurr[idx + GRID_W] - waveCurr[idx - GRID_W]) / cellDz;
+
+                // Drift downhill along ripples + gentle outward current away from garden center
+                const rDist = Math.hypot(p.x, p.z) + 0.2;
+                const outX = (p.x / rDist) * 0.045;
+                const outZ = (p.z / rDist) * 0.045;
+                p.vx += (-dhdx * 1.15 + outX) * dt;
+                p.vz += (-dhdz * 1.15 + outZ) * dt;
+                const drag = Math.pow(0.28, dt);
+                p.vx *= drag;
+                p.vz *= drag;
+                p.x += p.vx * dt;
+                p.z += p.vz * dt;
+                p.ry += 0.22 * Math.sin(elapsedSec + p.swayPhase) * dt;
+
+                // Keep gently inside wooden walls & clear of rocks
+                const hitWall =
+                  Math.abs(p.x) > HALF_W - 0.16 || Math.abs(p.z) > HALF_D - 0.16;
+                if (
+                  hitWall ||
+                  minObstacleDist(p.x, p.z, obstacles) < 0.05 ||
+                  p.floatAge >= p.floatLife
+                ) {
+                  respawnParticle(p, false);
+                } else {
+                  const wh = sampleWaveHeight(p.x, p.z);
+                  p.y = SAND_BASE_Y + 0.028 + wh * HEIGHT_SCALE * 0.65;
+                }
+              }
+            }
+          }
+
+          let scale = p.baseScale * (isSakura ? 1.0 : 0.9);
+          if (p.floating) {
+            const t = p.floatAge / p.floatLife;
+            if (t > 0.62) {
+              scale *= Math.max(0.01, 1.0 - (t - 0.62) / 0.38);
+            }
+            dummyObj.rotation.set(
+              Math.PI * 0.5 + Math.sin(elapsedSec * 2.1 + p.swayPhase) * 0.06,
+              p.ry,
+              Math.cos(elapsedSec * 1.7 + p.swayPhase) * 0.06
+            );
+          } else {
+            dummyObj.rotation.set(p.rx, p.ry, p.rz);
+          }
+          dummyObj.position.set(p.x, p.y, p.z);
+          dummyObj.scale.setScalar(scale);
+          dummyObj.updateMatrix();
+          activeMesh.setMatrixAt(i, dummyObj.matrix);
+        }
+        activeMesh.instanceMatrix.needsUpdate = true;
+      };
+      applySeasonVisibility();
+      updateSeasonMatrices(0, 0, false);
+
       // === Sand Raking & Water Ripple Math ===
       const stampRakeProng = (wx: number, wz: number, dirX: number, dirZ: number) => {
         const count = Number(stateRef.current.rakeProngs);
@@ -1260,7 +1685,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
             const along = dx * dirX + dz * dirZ;
             if (Math.abs(along) > 0.24) continue;
 
-            const obsDist = minObstacleDist(x, z);
+            const obsDist = minObstacleDist(x, z, obstacles);
             const obsFade = THREE.MathUtils.smoothstep(obsDist, 0.0, 0.22);
             if (obsFade <= 0.01) continue;
 
@@ -1345,10 +1770,123 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         }
       };
 
-      // === Pointer Interaction (left-drag rakes/ripples inside tray, else orbits) ===
+      const stampFootprintDepression = (
+        wx: number,
+        wz: number,
+        obs: Obstacle,
+        depth = 0.58
+      ) => {
+        const boundR = Math.max(obs.rx, obs.rz) * 1.48;
+        const sr = Math.ceil(boundR * (GRID_W / TRAY_W)) + 1;
+        const cx = ((wx + HALF_W) / TRAY_W) * GRID_W;
+        const cz = ((HALF_D - wz) / TRAY_D) * GRID_H;
+        const iMin = Math.max(1, Math.floor(cx - sr));
+        const iMax = Math.min(GRID_W - 2, Math.ceil(cx + sr));
+        const jMin = Math.max(1, Math.floor(cz - sr));
+        const jMax = Math.min(GRID_H - 2, Math.ceil(cz + sr));
+
+        for (let j = jMin; j <= jMax; j++) {
+          const z = (0.5 - (j + 0.5) / GRID_H) * TRAY_D;
+          for (let i = iMin; i <= iMax; i++) {
+            const x = ((i + 0.5) / GRID_W - 0.5) * TRAY_W;
+            const idx = j * GRID_W + i;
+            const dx = x - wx;
+            const dz = z - wz;
+            const c = Math.cos(-obs.angle);
+            const s = Math.sin(-obs.angle);
+            const lx = (dx * c - dz * s) / obs.rx;
+            const lz = (dx * s + dz * c) / obs.rz;
+            const d = Math.hypot(lx, lz);
+            if (d < 1.0) {
+              const t = 1.0 - d * d;
+              const desired = -depth * (0.45 + 0.55 * t);
+              sandHeight[idx] = THREE.MathUtils.lerp(
+                sandHeight[idx],
+                desired,
+                0.78 * (0.55 + 0.45 * t)
+              );
+            } else if (d < 1.38) {
+              // Subtle displaced rim where sand gently piles around the lifted footprint
+              const u = (d - 1.0) / 0.38;
+              const rim = Math.sin(u * Math.PI) * 0.36;
+              sandHeight[idx] = THREE.MathUtils.clamp(
+                sandHeight[idx] + rim * 0.42,
+                -1,
+                1
+              );
+            }
+          }
+        }
+      };
+
+      const clampPropPosition = (
+        propIndex: number,
+        rawX: number,
+        rawZ: number
+      ): { x: number; z: number } => {
+        const self = draggableProps[propIndex];
+        const margin = self.clearanceR + 0.14;
+        let x = THREE.MathUtils.clamp(rawX, -HALF_W + margin, HALF_W - margin);
+        let z = THREE.MathUtils.clamp(rawZ, -HALF_D + margin, HALF_D - margin);
+
+        // Relax away from other rocks/lantern so props never interpenetrate
+        for (let iter = 0; iter < 3; iter++) {
+          for (let k = 0; k < draggableProps.length; k++) {
+            if (k === propIndex) continue;
+            const other = obstacles[k];
+            const minSep = self.clearanceR + draggableProps[k].clearanceR + 0.08;
+            const dx = x - other.x;
+            const dz = z - other.z;
+            const d = Math.hypot(dx, dz);
+            if (d < minSep) {
+              const push = minSep - d;
+              if (d > 0.0001) {
+                x += (dx / d) * push;
+                z += (dz / d) * push;
+              } else {
+                x += minSep;
+              }
+            }
+          }
+          x = THREE.MathUtils.clamp(x, -HALF_W + margin, HALF_W - margin);
+          z = THREE.MathUtils.clamp(z, -HALF_D + margin, HALF_D - margin);
+        }
+        return { x, z };
+      };
+
+      const updateMoveRing = (prop: DraggableProp | null) => {
+        if (!prop || stateRef.current.toolMode !== 'move-stone') {
+          moveRing.visible = false;
+          return;
+        }
+        const obs = obstacles[prop.index];
+        moveRing.visible = true;
+        moveRing.position.set(prop.targetX, SAND_BASE_Y + 0.045, prop.targetZ);
+        moveRing.scale.set(obs.rx * 1.18, obs.rz * 1.18, 1);
+        moveRing.rotation.z = obs.angle;
+        moveRingMat.opacity = draggingProp === prop ? 0.92 : 0.56;
+      };
+
+      const syncLanternUniformPos = () => {
+        const lp = draggableProps[lanternIdx];
+        surfaceUniforms.uLanternPos.value.set(
+          lp.object.position.x,
+          SAND_BASE_Y + 0.8 + lp.curYOffset,
+          lp.object.position.z
+        );
+      };
+
+      // === Pointer Interaction (left-drag rakes/ripples OR moves stones/lantern) ===
       const raycaster = new THREE.Raycaster();
       const pointerNDC = new THREE.Vector2();
+      const trayMathPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -SAND_BASE_Y);
       let isInteracting = false;
+      let draggingProp: DraggableProp | null = null;
+      let hoveredProp: DraggableProp | null = null;
+      let dragOffsetX = 0;
+      let dragOffsetZ = 0;
+      let lastDragMaskX = 0;
+      let lastDragMaskZ = 0;
       let lastHit = new THREE.Vector3();
       let lastDir = new THREE.Vector2(1, 0);
       let hoverYaw = 0;
@@ -1368,14 +1906,94 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         return false;
       };
 
+      const hitTrayPlaneUnbounded = (
+        clientX: number,
+        clientY: number,
+        out: THREE.Vector3
+      ): boolean => {
+        const rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        return raycaster.ray.intersectPlane(trayMathPlane, out) !== null;
+      };
+
+      const pickProp = (clientX: number, clientY: number): DraggableProp | null => {
+        const rect = canvas.getBoundingClientRect();
+        pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        const hits = raycaster.intersectObjects(allPickTargets, false);
+        if (hits.length > 0) {
+          const pIdx = hits[0].object.userData.propIndex;
+          if (typeof pIdx === 'number' && draggableProps[pIdx]) {
+            return draggableProps[pIdx];
+          }
+        }
+        // Forgiving footprint fallback
+        if (raycaster.ray.intersectPlane(trayMathPlane, tmpHit)) {
+          let best: DraggableProp | null = null;
+          let bestDist = 0.22;
+          for (let i = 0; i < obstacles.length; i++) {
+            const od = obstacleSignedDist(tmpHit.x, tmpHit.z, obstacles[i]);
+            if (od < bestDist) {
+              bestDist = od;
+              best = draggableProps[i];
+            }
+          }
+          return best;
+        }
+        return null;
+      };
+
+      const updateCursorStyle = () => {
+        if (stateRef.current.toolMode === 'move-stone') {
+          if (draggingProp) canvas.style.cursor = 'grabbing';
+          else if (hoveredProp) canvas.style.cursor = 'grab';
+          else canvas.style.cursor = 'default';
+        } else {
+          canvas.style.cursor = 'crosshair';
+        }
+      };
+
       const tmpHit = new THREE.Vector3();
 
       const onPointerDown = (e: PointerEvent) => {
         if (e.button !== 0) return; // right/middle button orbits naturally
+
+        if (stateRef.current.toolMode === 'move-stone') {
+          const prop = pickProp(e.clientX, e.clientY);
+          if (!prop) return;
+          if (!hitTrayPlaneUnbounded(e.clientX, e.clientY, tmpHit)) return;
+
+          draggingProp = prop;
+          hoveredProp = prop;
+          controls.enabled = false;
+          dragOffsetX = prop.targetX - tmpHit.x;
+          dragOffsetZ = prop.targetZ - tmpHit.z;
+          lastDragMaskX = prop.targetX;
+          lastDragMaskZ = prop.targetZ;
+          canvas.setPointerCapture?.(e.pointerId);
+
+          // Leave a subtle depressed footprint where the stone was lifted from
+          const obs = obstacles[prop.index];
+          if (stateRef.current.surfaceMode === 'sand') {
+            stampFootprintDepression(obs.x, obs.z, obs, 0.56);
+            sandDirty = true;
+          } else {
+            disturbWater(obs.x, obs.z, 0.28, Math.max(obs.rx, obs.rz) * 0.72);
+          }
+          buildObstacleMasks(aoMask, solidMask, obstacles, prop.index);
+          sandDirty = true;
+          updateMoveRing(prop);
+          updateCursorStyle();
+          return;
+        }
+
         if (!hitTray(e.clientX, e.clientY, tmpHit)) return;
 
         // Avoid blocking orbit when clicking directly on rocks/lantern
-        if (minObstacleDist(tmpHit.x, tmpHit.z) < 0.04) return;
+        if (minObstacleDist(tmpHit.x, tmpHit.z, obstacles) < 0.04) return;
 
         isInteracting = true;
         controls.enabled = false;
@@ -1393,8 +2011,63 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       };
 
       const onPointerMove = (e: PointerEvent) => {
+        if (stateRef.current.toolMode === 'move-stone') {
+          rakeCursor.visible = false;
+          if (draggingProp) {
+            if (!hitTrayPlaneUnbounded(e.clientX, e.clientY, tmpHit)) return;
+            const next = clampPropPosition(
+              draggingProp.index,
+              tmpHit.x + dragOffsetX,
+              tmpHit.z + dragOffsetZ
+            );
+            const moved = Math.hypot(
+              next.x - draggingProp.targetX,
+              next.z - draggingProp.targetZ
+            );
+            draggingProp.targetX = next.x;
+            draggingProp.targetZ = next.z;
+            obstacles[draggingProp.index].x = next.x;
+            obstacles[draggingProp.index].z = next.z;
+            updateMoveRing(draggingProp);
+
+            if (Math.hypot(next.x - lastDragMaskX, next.z - lastDragMaskZ) > 0.03) {
+              buildObstacleMasks(aoMask, solidMask, obstacles, draggingProp.index);
+              lastDragMaskX = next.x;
+              lastDragMaskZ = next.z;
+              sandDirty = true;
+              if (stateRef.current.surfaceMode === 'water' && moved > 0.06) {
+                disturbWater(next.x, next.z, 0.14, 0.26);
+              }
+            }
+            if (stateRef.current.paused) {
+              draggingProp.object.position.set(
+                next.x,
+                draggingProp.baseY + 0.2,
+                next.z
+              );
+              if (draggingProp.kind === 'lantern') syncLanternUniformPos();
+              packHeightToTexture(
+                stateRef.current.surfaceMode === 'water' ? waveCurr : sandHeight,
+                aoMask,
+                texData,
+                heightTex,
+                stateRef.current.surfaceMode === 'water'
+              );
+              renderFrame();
+            }
+          } else {
+            const p = pickProp(e.clientX, e.clientY);
+            hoveredProp = p;
+            updateMoveRing(p);
+            updateCursorStyle();
+            if (stateRef.current.paused) renderFrame();
+          }
+          return;
+        }
+
+        moveRing.visible = false;
         const inside = hitTray(e.clientX, e.clientY, tmpHit);
-        if (inside && minObstacleDist(tmpHit.x, tmpHit.z) > 0.04) {
+        if (inside && minObstacleDist(tmpHit.x, tmpHit.z, obstacles) > 0.04) {
           rakeCursor.visible = true;
           rakeCursor.position.set(
             tmpHit.x,
@@ -1443,7 +2116,47 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         lastHit.copy(tmpHit);
       };
 
+      const finishDraggingProp = () => {
+        if (!draggingProp) return;
+        const prop = draggingProp;
+        const obs = obstacles[prop.index];
+        draggingProp = null;
+        controls.enabled = true;
+        buildObstacleMasks(aoMask, solidMask, obstacles, -1);
+        if (stateRef.current.surfaceMode === 'sand') {
+          stampFootprintDepression(obs.x, obs.z, obs, 0.42);
+        } else {
+          disturbWater(obs.x, obs.z, 0.32, Math.max(obs.rx, obs.rz) * 0.78);
+        }
+        sandDirty = true;
+        updateMoveRing(hoveredProp);
+        updateCursorStyle();
+        sound.playStoneTap();
+        if (stateRef.current.paused) {
+          prop.curYOffset = 0;
+          prop.object.position.set(prop.targetX, prop.baseY, prop.targetZ);
+          if (prop.kind === 'lantern') syncLanternUniformPos();
+          packHeightToTexture(
+            stateRef.current.surfaceMode === 'water' ? waveCurr : sandHeight,
+            aoMask,
+            texData,
+            heightTex,
+            stateRef.current.surfaceMode === 'water'
+          );
+          renderFrame();
+        }
+      };
+
       const endPointer = (e: PointerEvent) => {
+        if (draggingProp) {
+          finishDraggingProp();
+          try {
+            canvas.releasePointerCapture?.(e.pointerId);
+          } catch {
+            // ignore if not captured
+          }
+          return;
+        }
         if (!isInteracting) return;
         isInteracting = false;
         controls.enabled = true;
@@ -1457,6 +2170,10 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
 
       const onPointerLeave = () => {
         rakeCursor.visible = false;
+        if (!draggingProp) {
+          hoveredProp = null;
+          moveRing.visible = false;
+        }
       };
 
       canvas.addEventListener('pointerdown', onPointerDown);
@@ -1537,7 +2254,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
             dropTimer = 2.8 + Math.random() * 2.2;
             const rx = (Math.random() - 0.5) * (TRAY_W - 1.4);
             const rz = (Math.random() - 0.5) * (TRAY_D - 1.4);
-            if (minObstacleDist(rx, rz) > 0.35) {
+            if (minObstacleDist(rx, rz, obstacles) > 0.35) {
               disturbWater(rx, rz, 0.28, 0.24);
             }
           }
@@ -1564,6 +2281,22 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         bonsaiLeft.canopyGroup.rotation.x = Math.cos(elapsed * 0.65) * 0.008;
         bonsaiRight.canopyGroup.rotation.z = Math.sin(elapsed * 0.78 + 1.6) * 0.013;
         bonsaiRight.canopyGroup.rotation.x = Math.cos(elapsed * 0.58 + 0.9) * 0.009;
+
+        // Smooth lift & glide animation for draggable rocks & lantern
+        const propEase = 1 - Math.pow(0.0005, dt);
+        const yEase = 1 - Math.pow(0.0008, dt);
+        for (let i = 0; i < draggableProps.length; i++) {
+          const prop = draggableProps[i];
+          const targetYOffset = draggingProp === prop ? 0.2 : 0;
+          prop.curYOffset += (targetYOffset - prop.curYOffset) * yEase;
+          prop.object.position.x += (prop.targetX - prop.object.position.x) * propEase;
+          prop.object.position.z += (prop.targetZ - prop.object.position.z) * propEase;
+          prop.object.position.y = prop.baseY + prop.curYOffset;
+        }
+        syncLanternUniformPos();
+
+        // Update seasonal sakura petals / snowflakes
+        updateSeasonMatrices(dt, elapsed, true);
 
         // Floating dust/snow motes
         const mp = moteGeom.attributes.position as THREE.BufferAttribute;
@@ -1612,6 +2345,24 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         const mode = stateRef.current.surfaceMode;
         surfaceUniforms.uIsWater.value = mode === 'water' ? 1.0 : 0.0;
         updateRakeCursorShape();
+        applySeasonVisibility();
+        updateSeasonMatrices(0, elapsed, false);
+
+        if (stateRef.current.toolMode !== 'move-stone' && draggingProp) {
+          finishDraggingProp();
+        }
+        if (stateRef.current.toolMode === 'move-stone') {
+          rakeCursor.visible = false;
+          if (isInteracting) {
+            isInteracting = false;
+            controls.enabled = true;
+            sound.setSandRake(false, 0);
+          }
+        } else {
+          moveRing.visible = false;
+          hoveredProp = null;
+        }
+        updateCursorStyle();
 
         if (mode !== prevMode) {
           prevMode = mode;
@@ -1634,9 +2385,27 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
 
       const triggerReset = () => {
         shakeActive = false;
+        draggingProp = null;
+        hoveredProp = null;
+        moveRing.visible = false;
+        controls.enabled = true;
         trayGroup.position.set(0, 0, 0);
         trayGroup.rotation.z = 0;
-        fillZenDefaultPattern(sandHeight);
+
+        // Restore rocks and lantern to classic starting composition
+        for (let i = 0; i < DEFAULT_OBSTACLES.length; i++) {
+          obstacles[i].x = DEFAULT_OBSTACLES[i].x;
+          obstacles[i].z = DEFAULT_OBSTACLES[i].z;
+          const p = draggableProps[i];
+          p.targetX = p.defaultX;
+          p.targetZ = p.defaultZ;
+          p.curYOffset = 0;
+          p.object.position.set(p.defaultX, p.baseY, p.defaultZ);
+        }
+        syncLanternUniformPos();
+        buildObstacleMasks(aoMask, solidMask, obstacles, -1);
+        fillZenDefaultPattern(sandHeight, obstacles);
+
         waveCurr.fill(0);
         wavePrev.fill(0);
         waveNext.fill(0);
@@ -1646,6 +2415,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         } else {
           packHeightToTexture(sandHeight, aoMask, texData, heightTex, false);
         }
+        updateCursorStyle();
         camera.position.set(0.35, 9.6, 11.4);
         controls.target.set(0, 0.35, 0.1);
         controls.update();

@@ -29,8 +29,11 @@ interface LanternState {
 interface SteamPuff {
   mesh: THREE.Mesh;
   originY: number;
+  originX: number;
+  originZ: number;
   phase: number;
   speed: number;
+  isKopi?: boolean;
 }
 
 interface LightingPreset {
@@ -467,8 +470,10 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       const interactiveMeshes: THREE.Object3D[] = [];
       const lanterns: LanternState[] = [];
       const steamPuffs: SteamPuff[] = [];
+      let kopiSteamBurst = 0;
 
-      const tagInteractive = (obj: THREE.Object3D, type: 'room' | 'lantern', room?: RoomId) => {
+      type InteractiveType = 'room' | 'lantern' | 'cat' | 'kopi' | 'vinyl';
+      const tagInteractive = (obj: THREE.Object3D, type: InteractiveType, room?: RoomId) => {
         obj.userData = { interactiveType: type, room };
         interactiveMeshes.push(obj);
       };
@@ -725,7 +730,25 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       addBox(root, 4.05, 0.24, 0.3, -0.95, 2.18, 2.15, jadeWallMat);
       addBox(root, 0.3, 0.24, 3.1, 2.42, 2.18, -0.7, jadeWallMat);
 
-      // Round marble kopitiam tables & wooden stools
+      // Helper to orient a cylindrical wrought-iron rod between two exact 3D points
+      const addRodBetween = (
+        parent: THREE.Object3D,
+        a: THREE.Vector3,
+        b: THREE.Vector3,
+        radius: number,
+        mat: THREE.Material
+      ): THREE.Mesh => {
+        const dir = new THREE.Vector3().subVectors(b, a);
+        const len = dir.length();
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, len, 8), mat);
+        mesh.position.addVectors(a, b).multiplyScalar(0.5);
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        mesh.castShadow = true;
+        parent.add(mesh);
+        return mesh;
+      };
+
+      // Round marble kopitiam tables, wooden stools & steaming porcelain Kopi cups
       const addKopitiamTable = (tx: number, tz: number) => {
         const tg = new THREE.Group();
         tg.position.set(tx, 0.155, tz);
@@ -737,12 +760,68 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         top.position.y = 0.53;
         top.castShadow = true;
         tg.add(top);
-        // Tiny coffee cup & kaya toast plate
-        const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.025, 0.05, 8), ceramicMat);
-        cup.position.set(-0.1, 0.58, 0.04);
-        const toast = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.03, 0.09), new THREE.MeshStandardMaterial({ color: '#d9a45f', roughness: 0.75 }));
-        toast.position.set(0.09, 0.57, -0.05);
-        tg.add(cup, toast);
+        tagInteractive(top, 'kopi');
+
+        // Classic Nanyang porcelain saucer with jade rim + tapered Kopi cup + handle
+        const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.048, 0.014, 12), ceramicMat);
+        saucer.position.set(-0.1, 0.56, 0.04);
+        const saucerRim = new THREE.Mesh(new THREE.TorusGeometry(0.064, 0.006, 6, 14), jadeWallMat);
+        saucerRim.rotation.x = Math.PI / 2;
+        saucerRim.position.set(-0.1, 0.567, 0.04);
+        const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.032, 0.062, 12), ceramicMat);
+        cup.position.set(-0.1, 0.596, 0.04);
+        cup.castShadow = true;
+        const coffeeLiquid = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.036, 0.036, 0.006, 10),
+          new THREE.MeshStandardMaterial({ color: '#3b2114', roughness: 0.22, metalness: 0.08 })
+        );
+        coffeeLiquid.position.set(-0.1, 0.625, 0.04);
+        const handle = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0055, 6, 10, Math.PI), ceramicMat);
+        handle.rotation.z = -Math.PI / 2;
+        handle.position.set(-0.056, 0.596, 0.04);
+        tg.add(saucer, saucerRim, cup, coffeeLiquid, handle);
+        tagInteractive(cup, 'kopi');
+        tagInteractive(saucer, 'kopi');
+
+        // Kaya toast plate with toasted bread & pat of butter
+        const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.06, 0.012, 12), ceramicMat);
+        plate.position.set(0.1, 0.559, -0.05);
+        const toast = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.032, 0.09),
+          new THREE.MeshStandardMaterial({ color: '#d9a45f', roughness: 0.75 })
+        );
+        toast.position.set(0.1, 0.58, -0.05);
+        const butter = new THREE.Mesh(
+          new THREE.BoxGeometry(0.036, 0.012, 0.036),
+          new THREE.MeshStandardMaterial({ color: '#f7df8d', roughness: 0.55 })
+        );
+        butter.position.set(0.1, 0.6, -0.05);
+        tg.add(plate, toast, butter);
+        tagInteractive(plate, 'kopi');
+
+        // Soft animated rising steam puffs above the Kopi cup
+        const cupWorldX = tx - 0.1;
+        const cupWorldZ = tz + 0.04;
+        for (let p = 0; p < 3; p++) {
+          const puffMat = new THREE.MeshBasicMaterial({
+            color: '#f5f2eb',
+            transparent: true,
+            opacity: 0.2,
+            depthWrite: false,
+          });
+          const puff = new THREE.Mesh(new THREE.SphereGeometry(0.042, 7, 7), puffMat);
+          puff.position.set(cupWorldX, 0.8 + p * 0.12, cupWorldZ);
+          root.add(puff);
+          steamPuffs.push({
+            mesh: puff,
+            originX: cupWorldX,
+            originY: 0.79,
+            originZ: cupWorldZ,
+            phase: p * 0.34 + tx * 0.7,
+            speed: 0.42 + p * 0.05,
+            isKopi: true,
+          });
+        }
 
         // Two wooden stools
         for (const ox of [-0.4, 0.4]) {
@@ -919,7 +998,7 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       // Tall wooden bookshelves packed with colorful voxel books
       const bookColors = ['#b84b39', '#3b736c', '#d9a44a', '#e8dcc6', '#3d5878', '#7d8a5e', '#8c5368'];
       const shelfBack = addBox(root, 2.65, 1.72, 0.36, -1.38, 3.25, -2.7, darkWoodMat);
-      tagInteractive(shelfBack, 'room', 'bookstore');
+      tagInteractive(shelfBack, 'vinyl');
       for (let row = 0; row < 4; row++) {
         let bx = -2.55;
         while (bx < -0.22) {
@@ -944,15 +1023,18 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       const ladder = new THREE.Group();
       ladder.position.set(-0.62, 3.16, -2.26);
       ladder.rotation.x = -0.2;
-      addBox(ladder, 0.05, 1.58, 0.05, -0.16, 0, 0, woodMat);
-      addBox(ladder, 0.05, 1.58, 0.05, 0.16, 0, 0, woodMat);
+      const ladL = addBox(ladder, 0.05, 1.58, 0.05, -0.16, 0, 0, woodMat);
+      const ladR = addBox(ladder, 0.05, 1.58, 0.05, 0.16, 0, 0, woodMat);
+      tagInteractive(ladL, 'vinyl');
+      tagInteractive(ladR, 'vinyl');
       for (let r = 0; r < 5; r++) {
         addBox(ladder, 0.32, 0.04, 0.04, 0, -0.58 + r * 0.29, 0, woodMat);
       }
       root.add(ladder);
 
       // Reading desk with warm lamp
-      addBox(root, 1.05, 0.48, 0.52, -1.6, 2.65, -1.25, woodMat);
+      const readDesk = addBox(root, 1.05, 0.48, 0.52, -1.6, 2.65, -1.25, woodMat);
+      tagInteractive(readDesk, 'vinyl');
       addBox(root, 0.28, 0.04, 0.22, -1.78, 2.91, -1.25, new THREE.MeshStandardMaterial({ color: '#f2e9d8', roughness: 0.85 }));
       const bookLampShade = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.16, 10), roomLampMats.bookstore);
       bookLampShade.position.set(-1.3, 3.16, -1.32);
@@ -1003,7 +1085,14 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           const puff = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), puffMat);
           puff.position.set(sx + (p - 1) * 0.04, 3.45 + p * 0.18, -1.72);
           root.add(puff);
-          steamPuffs.push({ mesh: puff, originY: 3.42, phase: p * 1.9 + sx, speed: 0.55 + p * 0.08 });
+          steamPuffs.push({
+            mesh: puff,
+            originX: sx + (p - 1) * 0.04,
+            originY: 3.42,
+            originZ: -1.72,
+            phase: p * 1.9 + sx,
+            speed: 0.55 + p * 0.08,
+          });
         }
       }
       const bakeryBulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), roomLampMats.bakery);
@@ -1046,8 +1135,10 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       addBox(root, 0.04, 0.25, 0.04, -2.12, 5.14, -2.4, brassMat);
       tagInteractive(atticLamp, 'room', 'attic');
 
-      // Vinyl record rack & turntable
-      addBox(root, 0.95, 0.56, 0.42, -0.35, 4.83, -2.56, darkWoodMat);
+      // Vinyl record rack & spinning turntable
+      let vinylSpinning = true;
+      const vinylRack = addBox(root, 0.95, 0.56, 0.42, -0.35, 4.83, -2.56, darkWoodMat);
+      tagInteractive(vinylRack, 'vinyl');
       for (let v = 0; v < 8; v++) {
         addBox(
           root,
@@ -1061,11 +1152,65 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           false
         );
       }
-      // Mini turntable on top of vinyl rack
-      addBox(root, 0.34, 0.06, 0.28, -0.35, 5.14, -2.56, ironMat);
-      const platter = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.02, 16), new THREE.MeshStandardMaterial({ color: '#18181a', roughness: 0.28 }));
-      platter.position.set(-0.37, 5.18, -2.56);
-      root.add(platter);
+      // Mini spinning turntable on top of vinyl rack
+      const turntableBase = addBox(root, 0.38, 0.06, 0.3, -0.35, 5.14, -2.56, ironMat);
+      tagInteractive(turntableBase, 'vinyl');
+
+      const platterGroup = new THREE.Group();
+      platterGroup.position.set(-0.39, 5.182, -2.56);
+      const platter = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.125, 0.125, 0.018, 24),
+        new THREE.MeshStandardMaterial({ color: '#161618', roughness: 0.25, metalness: 0.15 })
+      );
+      platter.castShadow = true;
+      const grooveRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.06, 0.108, 24),
+        new THREE.MeshStandardMaterial({ color: '#2b2b30', roughness: 0.32, metalness: 0.3 })
+      );
+      grooveRing.rotation.x = -Math.PI / 2;
+      grooveRing.position.y = 0.01;
+      const recLabel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.044, 0.044, 0.005, 16),
+        new THREE.MeshStandardMaterial({ color: '#d95c45', roughness: 0.48 })
+      );
+      recLabel.position.y = 0.01;
+      const labelStripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.038, 0.006, 0.012),
+        new THREE.MeshStandardMaterial({ color: '#f5ead6', roughness: 0.5 })
+      );
+      labelStripe.position.set(0.018, 0.012, 0);
+      const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.028, 6), brassMat);
+      spindle.position.y = 0.018;
+      platterGroup.add(platter, grooveRing, recLabel, labelStripe, spindle);
+      root.add(platterGroup);
+      tagInteractive(platter, 'vinyl');
+
+      // Tiny pivoted tonearm
+      const tonearmPivot = new THREE.Group();
+      tonearmPivot.position.set(-0.21, 5.195, -2.65);
+      const tonearmBase = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.028, 8), brassMat);
+      const tonearmRod = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.01, 0.19), brassMat);
+      tonearmRod.position.set(0, 0.012, 0.085);
+      const cartridge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.024, 0.016, 0.032),
+        new THREE.MeshStandardMaterial({ color: '#e0d6c2', roughness: 0.4 })
+      );
+      cartridge.position.set(0, 0.006, 0.175);
+      tonearmPivot.add(tonearmBase, tonearmRod, cartridge);
+      tonearmPivot.rotation.y = -0.72;
+      root.add(tonearmPivot);
+
+      // Warm glowing indicator LED
+      const turntableLedMat = new THREE.MeshStandardMaterial({
+        color: '#ffcf70',
+        emissive: new THREE.Color('#ff9d2e'),
+        emissiveIntensity: 2.2,
+        roughness: 0.25,
+      });
+      const turntableLed = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), turntableLedMat);
+      turntableLed.position.set(-0.2, 5.174, -2.435);
+      root.add(turntableLed);
+      tagInteractive(turntableLed, 'vinyl');
 
       // Wooden painter easel with colorful canvas!
       const easel = new THREE.Group();
@@ -1083,16 +1228,329 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
       root.add(easel);
 
       // Cozy rug on attic floor
-      addBox(root, 1.5, 0.02, 1.15, -1.15, 4.565, -1.42, new THREE.MeshStandardMaterial({ color: '#9c4c43', roughness: 0.95 }), false);
+      const atticRug = addBox(
+        root,
+        1.5,
+        0.02,
+        1.15,
+        -1.15,
+        4.565,
+        -1.42,
+        new THREE.MeshStandardMaterial({ color: '#9c4c43', roughness: 0.95 }),
+        false
+      );
+      tagInteractive(atticRug, 'vinyl');
 
       // =========================================================
-      // RETRO CHINESE SHOP SIGNS (createSignTexture)
+      // RETRO CHINESE SHOP SIGNS + PHYSICAL MOUNTING BRACKETS
       // =========================================================
       addSign('南洋茶室', '#2c5c50', '#f5e1a4', '#d4a94d', 1.68, 0.54, -0.95, 2.52, 2.34, 0, 'kopitiam');
+      // Backing brackets anchoring 南洋茶室 cleanly onto the front awning lip & lintel beam
+      for (const sx of [-1.52, -0.38]) {
+        addBox(root, 0.045, 0.62, 0.035, sx, 2.48, 2.285, ironMat);
+        addBox(root, 0.08, 0.03, 0.14, sx, 2.32, 2.22, ironMat); // awning top flange foot
+        addBox(root, 0.08, 0.12, 0.03, sx, 2.22, 2.305, ironMat); // front beam lip tab
+      }
+
       addSign('百草堂', '#4f1f1a', '#f2cf7e', '#c99b44', 1.38, 0.46, -1.45, 2.5, 0.55, 0, 'apothecary');
+      // Backing iron clamp brackets tying 百草堂 to the Level 2 balustrade & slab edge
+      for (const sx of [-1.9, -1.0]) {
+        addBox(root, 0.045, 0.48, 0.035, sx, 2.5, 0.5, ironMat);
+        addBox(root, 0.06, 0.04, 0.09, sx, 2.68, 0.47, ironMat); // top clamp to rail
+        addBox(root, 0.06, 0.04, 0.11, sx, 2.39, 0.46, ironMat); // lower foot to terrace slab
+      }
+
       addSign('旧书店', '#33454f', '#f0dec0', '#96b3b0', 1.32, 0.42, -1.25, 4.6, -0.36, 0, 'bookstore');
-      // Iconic projecting double-sided vertical/horizontal corner blade sign
+      // Backing iron brackets bolted to Level 3 slab face & terrace top
+      for (const sx of [-1.68, -0.82]) {
+        addBox(root, 0.045, 0.46, 0.035, sx, 4.56, -0.415, ironMat);
+        addBox(root, 0.08, 0.03, 0.15, sx, 4.565, -0.485, ironMat); // top return foot on slab
+        addBox(root, 0.08, 0.12, 0.03, sx, 4.41, -0.408, ironMat); // face bolt plate
+      }
+
+      // Iconic projecting double-sided corner blade sign: 炭烤面包
       addSign('炭烤面包', '#9c3b29', '#fcebc7', '#e8b954', 1.16, 0.44, 1.48, 2.56, 2.15, Math.PI / 2, 'bakery', true);
+      // Outer wrought-iron channel frame hugging the 炭烤面包 blade sign cleanly
+      addBox(root, 0.1, 0.038, 1.2, 1.48, 2.79, 2.15, ironMat); // top frame rail
+      addBox(root, 0.1, 0.038, 1.2, 1.48, 2.33, 2.15, ironMat); // bottom frame rail
+      addBox(root, 0.1, 0.49, 0.038, 1.48, 2.56, 1.56, ironMat); // rear vertical cap
+      addBox(root, 0.1, 0.49, 0.038, 1.48, 2.56, 2.74, ironMat); // front vertical cap
+      // Vertical wrought-iron mast anchored flush against the front-right green column (x=0.99, z=2.15)
+      addBox(root, 0.06, 1.12, 0.06, 1.01, 2.5, 2.15, ironMat);
+      const mastFinial = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), brassMat);
+      mastFinial.position.set(1.01, 3.08, 2.15);
+      root.add(mastFinial);
+      // Anchor flange plates bolted directly into column shaft & awning edge
+      addBox(root, 0.05, 0.24, 0.22, 0.995, 1.98, 2.15, ironMat); // column lower flange plate
+      addBox(root, 0.14, 0.045, 0.22, 1.03, 2.32, 2.15, ironMat); // beam/awning top collar plate
+      addBox(root, 0.05, 0.16, 0.22, 1.235, 2.24, 2.15, ironMat); // awning east-edge anchor plate
+      // Tiny brass bolt heads on column flange
+      for (const bz of [2.09, 2.21]) {
+        const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.03, 6), brassMat);
+        bolt.rotation.z = Math.PI / 2;
+        bolt.position.set(1.028, 1.98, bz);
+        root.add(bolt);
+      }
+      // Top & bottom horizontal L-bracket cantilever arms anchored into mast/awning
+      addBox(root, 0.56, 0.045, 0.045, 1.29, 2.86, 2.15, ironMat); // top horizontal arm
+      const topTip = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), brassMat);
+      topTip.position.set(1.58, 2.86, 2.15);
+      root.add(topTip);
+      addBox(root, 0.56, 0.045, 0.045, 1.29, 2.29, 2.15, ironMat); // bottom horizontal arm
+      // Center vertical hanger links connecting cantilever arms to sign frame rails
+      addBox(root, 0.035, 0.06, 0.035, 1.48, 2.825, 2.15, ironMat);
+      addBox(root, 0.035, 0.04, 0.035, 1.48, 2.31, 2.15, ironMat);
+      // Longitudinal hanging bar + twin outer iron hanger rings along the top of the sign
+      addBox(root, 0.032, 0.032, 0.9, 1.48, 2.86, 2.15, ironMat);
+      for (const rz of [1.76, 2.54]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.008, 6, 12), brassMat);
+        ring.position.set(1.48, 2.828, rz);
+        root.add(ring);
+      }
+      // Upper & lower diagonal wrought-iron brace rods (truss triangle clearing sign text & awning!)
+      addRodBetween(
+        root,
+        new THREE.Vector3(1.01, 3.03, 2.15),
+        new THREE.Vector3(1.5, 2.86, 2.15),
+        0.018,
+        ironMat
+      );
+      addRodBetween(
+        root,
+        new THREE.Vector3(1.01, 1.94, 2.15),
+        new THREE.Vector3(1.5, 2.29, 2.15),
+        0.018,
+        ironMat
+      );
+
+      // =========================================================
+      // CUTE ORANGE TABBY CAT (骑楼橘猫) perched at kopitiam threshold
+      // =========================================================
+      const catGroup = new THREE.Group();
+      const catBaseY = 0.12;
+      catGroup.position.set(0.18, catBaseY, 2.32);
+      catGroup.rotation.y = 0.44;
+      root.add(catGroup);
+
+      const catOrangeMat = new THREE.MeshStandardMaterial({ color: '#e08338', roughness: 0.8 });
+      const catStripeMat = new THREE.MeshStandardMaterial({ color: '#b5521d', roughness: 0.82 });
+      const catCreamMat = new THREE.MeshStandardMaterial({ color: '#f5e8d2', roughness: 0.85 });
+      const catPinkMat = new THREE.MeshStandardMaterial({ color: '#e28f8b', roughness: 0.65 });
+      const catEyeMat = new THREE.MeshStandardMaterial({ color: '#1b1614', roughness: 0.15, metalness: 0.2 });
+
+      const catBodyGroup = new THREE.Group();
+      catGroup.add(catBodyGroup);
+
+      // Rounded seated haunches & torso
+      const catHaunch = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.18), catOrangeMat);
+      catHaunch.position.set(0, 0.065, -0.02);
+      catHaunch.castShadow = true;
+      catBodyGroup.add(catHaunch);
+
+      const catChest = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.09), catCreamMat);
+      catChest.position.set(0, 0.09, 0.055);
+      catBodyGroup.add(catChest);
+
+      // Subtle dorsal tabby stripes
+      for (const sz of [-0.07, -0.02, 0.03]) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.02, 0.024), catStripeMat);
+        stripe.position.set(0, 0.125, sz);
+        catBodyGroup.add(stripe);
+      }
+
+      // Cute cream front paws tucked in front
+      for (const px of [-0.042, 0.042]) {
+        const paw = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.038, 0.065), catCreamMat);
+        paw.position.set(px, 0.019, 0.088);
+        paw.castShadow = true;
+        catBodyGroup.add(paw);
+      }
+
+      // Head pivot for playful ear perk / tilt
+      const catHeadPivot = new THREE.Group();
+      catHeadPivot.position.set(0, 0.145, 0.055);
+      catBodyGroup.add(catHeadPivot);
+
+      const catHead = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.12, 0.125), catOrangeMat);
+      catHead.position.y = 0.045;
+      catHead.castShadow = true;
+      catHeadPivot.add(catHead);
+
+      // Forehead tabby "M" stripes
+      const headStripe = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.028, 0.012), catStripeMat);
+      headStripe.position.set(0, 0.085, 0.061);
+      catHeadPivot.add(headStripe);
+
+      // Cream snout + tiny pink nose
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.044, 0.028), catCreamMat);
+      snout.position.set(0, 0.026, 0.068);
+      const nose = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.015, 0.012), catPinkMat);
+      nose.position.set(0, 0.036, 0.082);
+      catHeadPivot.add(snout, nose);
+
+      // Glossy dark eyes
+      for (const ex of [-0.036, 0.036]) {
+        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.022, 0.012), catEyeMat);
+        eye.position.set(ex, 0.058, 0.062);
+        catHeadPivot.add(eye);
+      }
+
+      // Ears with inner pink triangles (pivoted so they perk upward!)
+      const catEars: THREE.Group[] = [];
+      for (const ex of [-0.046, 0.046]) {
+        const earPivot = new THREE.Group();
+        earPivot.position.set(ex, 0.105, 0.005);
+        const earOuter = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.056, 4), catOrangeMat);
+        earOuter.rotation.y = Math.PI / 4;
+        earOuter.position.y = 0.026;
+        earOuter.castShadow = true;
+        const earInner = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.034, 4), catPinkMat);
+        earInner.rotation.y = Math.PI / 4;
+        earInner.position.set(0, 0.022, 0.012);
+        earPivot.add(earOuter, earInner);
+        catHeadPivot.add(earPivot);
+        catEars.push(earPivot);
+      }
+
+      // Gently wagging curved tail
+      const catTailPivot = new THREE.Group();
+      catTailPivot.position.set(0, 0.055, -0.105);
+      catBodyGroup.add(catTailPivot);
+      const tailSeg1 = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.11, 6), catOrangeMat);
+      tailSeg1.rotation.x = -0.55;
+      tailSeg1.position.set(0, 0.04, -0.038);
+      const tailSeg2 = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.1, 6), catStripeMat);
+      tailSeg2.rotation.x = -0.12;
+      tailSeg2.position.set(0, 0.115, -0.068);
+      const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), catCreamMat);
+      tailTip.position.set(0, 0.165, -0.072);
+      catTailPivot.add(tailSeg1, tailSeg2, tailTip);
+
+      // Padded invisible click collider so clicking the cat feels effortless
+      const catHit = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 8, 8),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+      );
+      catHit.position.set(0, 0.14, 0.02);
+      catGroup.add(catHit);
+      tagInteractive(catHit, 'cat');
+      let catAnimTimer = 0;
+
+      // =========================================================
+      // VINTAGE PASTEL MINT-AND-CREAM VESPA SCOOTER by crosswalk
+      // =========================================================
+      const scooterGroup = new THREE.Group();
+      scooterGroup.position.set(2.65, -0.1, 3.05);
+      scooterGroup.rotation.y = -Math.PI / 2 - 0.12;
+      scooterGroup.rotation.z = 0.07; // gentle kickstand lean
+      root.add(scooterGroup);
+
+      const scooterMintMat = new THREE.MeshStandardMaterial({ color: '#7fc7b2', roughness: 0.36, metalness: 0.12 });
+      const scooterCreamMat = new THREE.MeshStandardMaterial({ color: '#f3ebd8', roughness: 0.48 });
+      const tireMat = new THREE.MeshStandardMaterial({ color: '#242527', roughness: 0.88 });
+      const seatLeatherMat = new THREE.MeshStandardMaterial({ color: '#6e4226', roughness: 0.72 });
+      const chromeMat = new THREE.MeshStandardMaterial({ color: '#d7dce0', roughness: 0.24, metalness: 0.82 });
+      const scooterHeadlampMat = new THREE.MeshStandardMaterial({
+        color: '#fff1cc',
+        emissive: new THREE.Color('#ffd37a'),
+        emissiveIntensity: 1.85,
+        roughness: 0.2,
+      });
+
+      const addScooterWheel = (wz: number) => {
+        const wg = new THREE.Group();
+        wg.position.set(0, 0.12, wz);
+        const tire = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.036, 8, 16), tireMat);
+        tire.rotation.y = Math.PI / 2;
+        tire.castShadow = true;
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.044, 12), scooterCreamMat);
+        rim.rotation.z = Math.PI / 2;
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.056, 8), chromeMat);
+        hub.rotation.z = Math.PI / 2;
+        wg.add(tire, rim, hub);
+        scooterGroup.add(wg);
+      };
+      addScooterWheel(-0.26); // rear wheel
+      addScooterWheel(0.28);  // front wheel
+
+      // Rear sculpted cowl body (rounded vintage Vespa silhouette)
+      const rearCowl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.34), scooterMintMat);
+      rearCowl.position.set(0, 0.22, -0.2);
+      rearCowl.castShadow = true;
+      scooterGroup.add(rearCowl);
+      for (const sx of [-0.115, 0.115]) {
+        const sideBubble = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), scooterMintMat);
+        sideBubble.scale.set(0.38, 0.92, 1.35);
+        sideBubble.position.set(sx, 0.22, -0.22);
+        scooterGroup.add(sideBubble);
+      }
+
+      // Cream step-through floorboard
+      addBox(scooterGroup, 0.18, 0.045, 0.32, 0, 0.115, 0.06, scooterCreamMat);
+
+      // Curved front leg shield apron + fender
+      const shield = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.34, 0.075), scooterMintMat);
+      shield.position.set(0, 0.31, 0.22);
+      shield.rotation.x = -0.24;
+      shield.castShadow = true;
+      const shieldTrim = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.28, 0.025), scooterCreamMat);
+      shieldTrim.position.set(0, 0.3, 0.255);
+      shieldTrim.rotation.x = -0.24;
+      const frontFender = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), scooterMintMat);
+      frontFender.scale.set(0.62, 0.95, 1.25);
+      frontFender.position.set(0, 0.16, 0.29);
+      scooterGroup.add(shield, shieldTrim, frontFender);
+
+      // Brown leather saddle seat
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.28), seatLeatherMat);
+      seat.position.set(0, 0.355, -0.15);
+      seat.castShadow = true;
+      const seatTrim = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.015, 0.285), scooterCreamMat);
+      seatTrim.position.set(0, 0.325, -0.15);
+      scooterGroup.add(seat, seatTrim);
+
+      // Tiny rear taillight & chrome luggage loop
+      const tailLight = new THREE.Mesh(
+        new THREE.BoxGeometry(0.055, 0.036, 0.025),
+        new THREE.MeshStandardMaterial({ color: '#d94538', emissive: '#b5281c', emissiveIntensity: 0.75 })
+      );
+      tailLight.position.set(0, 0.255, -0.375);
+      scooterGroup.add(tailLight);
+
+      // Handlebar column, grips, warm headlamp & round side mirror
+      const steeringCol = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.26, 8), scooterMintMat);
+      steeringCol.position.set(0, 0.41, 0.185);
+      steeringCol.rotation.x = -0.22;
+      const handlebar = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.34, 8), chromeMat);
+      handlebar.rotation.z = Math.PI / 2;
+      handlebar.position.set(0, 0.51, 0.165);
+      for (const gx of [-0.155, 0.155]) {
+        const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.06, 8), seatLeatherMat);
+        grip.rotation.z = Math.PI / 2;
+        grip.position.set(gx, 0.51, 0.165);
+        scooterGroup.add(grip);
+      }
+      const lampHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.07, 12), scooterCreamMat);
+      lampHousing.rotation.x = Math.PI / 2;
+      lampHousing.position.set(0, 0.51, 0.205);
+      const lampLens = new THREE.Mesh(new THREE.CircleGeometry(0.038, 12), scooterHeadlampMat);
+      lampLens.position.set(0, 0.51, 0.242);
+      // Mirror on stalk
+      const mirrorStalk = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.11, 6), chromeMat);
+      mirrorStalk.position.set(-0.115, 0.56, 0.17);
+      mirrorStalk.rotation.z = 0.22;
+      const mirrorHead = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.012, 12), chromeMat);
+      mirrorHead.rotation.x = Math.PI / 2;
+      mirrorHead.position.set(-0.132, 0.615, 0.17);
+      // Subtle kickstand resting on asphalt
+      addRodBetween(
+        scooterGroup,
+        new THREE.Vector3(-0.08, 0.09, -0.02),
+        new THREE.Vector3(-0.15, 0.0, -0.02),
+        0.009,
+        chromeMat
+      );
+      scooterGroup.add(steeringCol, handlebar, lampHousing, lampLens, mirrorStalk, mirrorHead);
 
       // =========================================================
       // SWAYING RED SILK LANTERNS
@@ -1172,6 +1630,8 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         lanternGlowMat.emissiveIntensity = globalLampsOn
           ? lightingRef.current === 'day' ? 0.55 : lightingRef.current === 'night' ? 1.55 : 1.15
           : 0.12;
+        scooterHeadlampMat.emissiveIntensity =
+          lightingRef.current === 'day' ? 0.25 : lightingRef.current === 'night' ? 2.65 : 1.85;
       };
 
       const applyLighting = (mode: LightingMode) => {
@@ -1249,10 +1709,19 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
         if (hits.length === 0) return;
 
         const data = hits[0].object.userData as {
-          interactiveType?: 'room' | 'lantern';
+          interactiveType?: InteractiveType;
           room?: RoomId;
         };
-        if (data.interactiveType === 'lantern') {
+        if (data.interactiveType === 'cat') {
+          catAnimTimer = 0.85;
+          sound.playCatMeow();
+        } else if (data.interactiveType === 'kopi') {
+          kopiSteamBurst = 1.0;
+          sound.playSwitchClick();
+        } else if (data.interactiveType === 'vinyl') {
+          vinylSpinning = !vinylSpinning;
+          sound.playSwitchClick();
+        } else if (data.interactiveType === 'lantern') {
           for (const l of lanterns) {
             l.vel += (Math.random() > 0.5 ? 1 : -1) * (3.6 + Math.random() * 1.4);
           }
@@ -1303,13 +1772,62 @@ const VoxelStreetScene = forwardRef<SceneHandle, SceneProps>(
           l.pivot.rotation.x = Math.cos(simTime * 1.2 + l.phase) * 0.032;
         }
 
-        // Gentle steam puffs rising from bamboo steamer baskets
+        // Gentle steam puffs rising from bamboo steamer baskets & Kopi porcelain cups
+        if (kopiSteamBurst > 0) {
+          kopiSteamBurst = Math.max(0, kopiSteamBurst - dt * 0.55);
+        }
         for (const sp of steamPuffs) {
-          const t = ((simTime * sp.speed + sp.phase) % 1.0 + 1.0) % 1.0;
-          sp.mesh.position.y = sp.originY + t * 0.65;
-          sp.mesh.scale.setScalar(0.65 + t * 0.9);
-          const m = sp.mesh.material as THREE.MeshBasicMaterial;
-          m.opacity = Math.sin(t * Math.PI) * 0.24;
+          if (sp.isKopi) {
+            const boost = 1 + kopiSteamBurst * 1.1;
+            const t = ((simTime * sp.speed * (1 + kopiSteamBurst * 0.45) + sp.phase) % 1.0 + 1.0) % 1.0;
+            sp.mesh.position.set(
+              sp.originX + Math.sin(simTime * 1.4 + sp.phase * 6) * 0.025 + t * 0.03,
+              sp.originY + t * (0.34 + kopiSteamBurst * 0.14),
+              sp.originZ + Math.cos(simTime * 1.1 + sp.phase * 5) * 0.018
+            );
+            sp.mesh.scale.setScalar((0.55 + t * 0.95) * (1 + kopiSteamBurst * 0.35));
+            const m = sp.mesh.material as THREE.MeshBasicMaterial;
+            m.opacity = Math.sin(t * Math.PI) * 0.22 * boost;
+          } else {
+            const t = ((simTime * sp.speed + sp.phase) % 1.0 + 1.0) % 1.0;
+            sp.mesh.position.y = sp.originY + t * 0.65;
+            sp.mesh.scale.setScalar(0.65 + t * 0.9);
+            const m = sp.mesh.material as THREE.MeshBasicMaterial;
+            m.opacity = Math.sin(t * Math.PI) * 0.24;
+          }
+        }
+
+        // Cute orange tabby cat idle tail wag + playful click hop/stretch/ear-perk
+        if (catAnimTimer > 0) {
+          catAnimTimer = Math.max(0, catAnimTimer - dt);
+          const p = 1 - catAnimTimer / 0.85;
+          const hop = Math.sin(Math.min(1, p * 1.4) * Math.PI) * 0.16;
+          catGroup.position.y = catBaseY + Math.max(0, hop);
+          const stretch = 1 + Math.sin(p * Math.PI) * 0.2;
+          catBodyGroup.scale.set(1 / Math.sqrt(stretch), stretch, 1 / Math.sqrt(stretch));
+          catHeadPivot.rotation.x = -Math.sin(p * Math.PI) * 0.28;
+          catHeadPivot.rotation.z = Math.sin(p * Math.PI * 2) * 0.16;
+          catEars[0].rotation.z = Math.sin(p * Math.PI) * 0.22;
+          catEars[1].rotation.z = -Math.sin(p * Math.PI) * 0.22;
+          catTailPivot.rotation.z = Math.sin(simTime * 15) * 0.45;
+        } else {
+          catGroup.position.y = catBaseY;
+          catBodyGroup.scale.set(1, 1 + Math.sin(simTime * 1.8) * 0.025, 1);
+          catHeadPivot.rotation.x = Math.sin(simTime * 0.9) * 0.04;
+          catHeadPivot.rotation.z = Math.sin(simTime * 0.65) * 0.05;
+          catEars[0].rotation.z = 0;
+          catEars[1].rotation.z = 0;
+          catTailPivot.rotation.z = Math.sin(simTime * 2.8) * 0.28;
+        }
+
+        // Spinning attic vinyl turntable platter, tonearm & warm LED
+        if (vinylSpinning) {
+          platterGroup.rotation.y -= dt * 2.4;
+          tonearmPivot.rotation.y += (-0.72 - tonearmPivot.rotation.y) * Math.min(1, dt * 6);
+          turntableLedMat.emissiveIntensity = 1.9 + Math.sin(simTime * 3.2) * 0.28;
+        } else {
+          tonearmPivot.rotation.y += (-0.15 - tonearmPivot.rotation.y) * Math.min(1, dt * 6);
+          turntableLedMat.emissiveIntensity = 0.22;
         }
 
         // Falling tropical rain streaks

@@ -52,6 +52,82 @@ interface BoatState {
   phase: number;
 }
 
+interface SavedCell {
+  x: number;
+  y: number;
+  z: number;
+  colorIndex: number;
+}
+
+interface SmokePuffSlot {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  originX: number;
+  originY: number;
+  originZ: number;
+  phase: number;
+  speed: number;
+  driftPhase: number;
+  active: boolean;
+}
+
+const STORAGE_KEY = 'desk-diorama:townscaper-v1';
+const PUFFS_PER_CHIMNEY = 3;
+const MAX_CHIMNEY_SOURCES = 16;
+const MAX_SMOKE_PUFFS = MAX_CHIMNEY_SOURCES * PUFFS_PER_CHIMNEY;
+
+function createSmokeTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, 'rgba(246, 243, 238, 0.92)');
+  grad.addColorStop(0.42, 'rgba(236, 233, 229, 0.48)');
+  grad.addColorStop(1, 'rgba(228, 226, 224, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function loadSavedTown(): SavedCell[] | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const result: SavedCell[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const x = rec.x;
+      const y = rec.y;
+      const z = rec.z;
+      const colorIndex = rec.colorIndex;
+      if (
+        typeof x !== 'number' || !Number.isInteger(x) || x < 0 || x >= GRID_SIZE ||
+        typeof y !== 'number' || !Number.isInteger(y) || y < 0 || y >= MAX_HEIGHT ||
+        typeof z !== 'number' || !Number.isInteger(z) || z < 0 || z >= GRID_SIZE ||
+        typeof colorIndex !== 'number' || !Number.isInteger(colorIndex) || colorIndex < 0
+      ) {
+        continue;
+      }
+      const k = cellKey(x, y, z);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      result.push({ x, y, z, colorIndex });
+    }
+    return result.length > 0 ? result : null;
+  } catch {
+    return null;
+  }
+}
+
 interface TimePreset {
   skyTop: string;
   skyMid: string;
@@ -853,6 +929,48 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
       let townSeed = 2026;
       let simTime = 0;
 
+      // Zero-GC pooled chimney smoke puff sprites (lives outside townGroup so rebuilds never reallocate)
+      const smokeGroup = new THREE.Group();
+      scene.add(smokeGroup);
+      const smokeTex = createSmokeTexture();
+      const smokePool: SmokePuffSlot[] = [];
+      for (let i = 0; i < MAX_SMOKE_PUFFS; i++) {
+        const mat = new THREE.SpriteMaterial({
+          map: smokeTex,
+          color: '#f2efe8',
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        });
+        const sprite = new THREE.Sprite(mat);
+        sprite.visible = false;
+        smokeGroup.add(sprite);
+        smokePool.push({
+          sprite,
+          mat,
+          originX: 0,
+          originY: 0,
+          originZ: 0,
+          phase: 0,
+          speed: 0.28,
+          driftPhase: 0,
+          active: false,
+        });
+      }
+      const chimneyScratch = new THREE.Vector3();
+
+      const saveTownToStorage = () => {
+        try {
+          const payload: SavedCell[] = [];
+          cells.forEach((cell) => {
+            payload.push({ x: cell.x, y: cell.y, z: cell.z, colorIndex: cell.colorIndex });
+          });
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        } catch {
+          // ignore storage quota or privacy-mode errors
+        }
+      };
+
       // Ambient miniature rowboat gently bobbing near the seawall
       const boats: BoatState[] = [];
       const createRowboat = (x: number, z: number, yaw: number, hullHex: string, phase: number) => {
@@ -942,6 +1060,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
 
       const rebuildTownMeshes = () => {
         clearTownObjects();
+        let chimneyCount = 0;
 
         const has = (x: number, y: number, z: number) => cells.has(cellKey(x, y, z));
 
@@ -1169,6 +1288,32 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
                   const cCap = new THREE.Mesh(sharedGeos.chimneyCap, roofMat);
                   cCap.position.set(0.24, 0.55, -0.22);
                   roofGroup.add(chimney, cCap);
+
+                  // Assign zero-GC pooled rising smoke puffs to this chimney tip
+                  if (chimneyCount < MAX_CHIMNEY_SOURCES) {
+                    const totalYaw = (rotate90 ? Math.PI / 2 : 0) + visual.rotation.y;
+                    const cosY = Math.cos(totalYaw);
+                    const sinY = Math.sin(totalYaw);
+                    chimneyScratch.set(
+                      worldPos.x + 0.24 * cosY - 0.22 * sinY,
+                      worldPos.y + CELL_HEIGHT + 0.62,
+                      worldPos.z - 0.24 * sinY - 0.22 * cosY
+                    );
+                    const baseSlot = chimneyCount * PUFFS_PER_CHIMNEY;
+                    const seedBase = hashCell(x, y, z, 47);
+                    for (let p = 0; p < PUFFS_PER_CHIMNEY; p++) {
+                      const slot = smokePool[baseSlot + p];
+                      slot.originX = chimneyScratch.x;
+                      slot.originY = chimneyScratch.y;
+                      slot.originZ = chimneyScratch.z;
+                      slot.phase = seedBase + p / PUFFS_PER_CHIMNEY;
+                      slot.speed = 0.22 + (seedBase * 0.08);
+                      slot.driftPhase = seedBase * Math.PI * 2 + p * 1.4;
+                      slot.active = true;
+                      slot.sprite.visible = true;
+                    }
+                    chimneyCount++;
+                  }
                 }
 
                 visual.add(roofGroup);
@@ -1178,6 +1323,12 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
 
           townGroup.add(group);
         });
+
+        // Deactivate any unused pooled smoke puff slots
+        for (let i = chimneyCount * PUFFS_PER_CHIMNEY; i < MAX_SMOKE_PUFFS; i++) {
+          smokePool[i].active = false;
+          smokePool[i].sprite.visible = false;
+        }
       };
 
       const applyPalette = (mode: ColorMode) => {
@@ -1228,7 +1379,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         renderer.toneMappingExposure = preset.exposure;
       };
 
-      const loadTown = (starter = false) => {
+      const loadTown = (starter = false, persist = true) => {
         cells.clear();
         const layout = starter
           ? createStarterTown()
@@ -1250,11 +1401,31 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
           });
         }
         rebuildTownMeshes();
+        if (persist) {
+          saveTownToStorage();
+        }
       };
 
       applyPalette(colorModeRef.current);
       applyTimeOfDay(timeOfDayRef.current);
-      loadTown(true);
+      const savedTown = loadSavedTown();
+      if (savedTown) {
+        cells.clear();
+        for (const item of savedTown) {
+          cells.set(cellKey(item.x, item.y, item.z), {
+            x: item.x,
+            y: item.y,
+            z: item.z,
+            colorIndex: item.colorIndex,
+            placedAt: simTime,
+            springScale: 1,
+            springVel: 0,
+          });
+        }
+        rebuildTownMeshes();
+      } else {
+        loadTown(true, false);
+      }
 
       applyPaletteRef.current = applyPalette;
       applyTimeRef.current = applyTimeOfDay;
@@ -1360,6 +1531,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
           springVel: 11.5,
         });
         rebuildTownMeshes();
+        saveTownToStorage();
         sound.playWoodPop(y + x);
       };
 
@@ -1368,6 +1540,7 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
         if (!cells.has(k)) return;
         cells.delete(k);
         rebuildTownMeshes();
+        saveTownToStorage();
         sound.playStoneTap();
       };
 
@@ -1484,6 +1657,34 @@ const TownscaperMiniScene = forwardRef<SceneHandle, SceneProps>(
           b.group.position.y = -0.13 + Math.sin(simTime * 1.45 + b.phase) * 0.032;
           b.group.rotation.z = Math.sin(simTime * 1.2 + b.phase) * 0.045;
           b.group.rotation.x = Math.cos(simTime * 1.05 + b.phase) * 0.032;
+        }
+
+        // Gentle rising chimney smoke puffs drifting in the coastal breeze
+        const smokeAlphaMax = timeOfDayRef.current === 'dusk' ? 0.34 : 0.42;
+        for (let i = 0; i < MAX_SMOKE_PUFFS; i++) {
+          const slot = smokePool[i];
+          if (!slot.active) continue;
+          const t = ((simTime * slot.speed + slot.phase) % 1.0 + 1.0) % 1.0;
+          const sway = Math.sin(simTime * 0.9 + slot.driftPhase) * 0.075 * t;
+          slot.sprite.position.set(
+            slot.originX + t * 0.44 + sway,
+            slot.originY + t * 1.38,
+            slot.originZ + t * 0.16 + Math.cos(simTime * 0.7 + slot.driftPhase) * 0.04 * t
+          );
+          const s = 0.16 + t * 0.38;
+          slot.sprite.scale.set(s, s, 1);
+          slot.mat.opacity = Math.sin(t * Math.PI) * smokeAlphaMax;
+        }
+
+        // Subtle warm organic window & lantern shimmer at dusk
+        if (timeOfDayRef.current === 'dusk') {
+          windowGlassMat.emissiveIntensity =
+            TIME_PRESETS.dusk.windowEmissiveIntensity +
+            Math.sin(simTime * 1.35) * 0.12 +
+            Math.sin(simTime * 2.9 + 1.1) * 0.05;
+          lanternMat.emissiveIntensity =
+            TIME_PRESETS.dusk.lanternEmissiveIntensity +
+            Math.sin(simTime * 1.8 + 0.5) * 0.18;
         }
 
         // Circling seagulls

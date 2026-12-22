@@ -3,6 +3,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  useState,
 } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -21,6 +22,7 @@ type OrrerySkin = 'classic-brass' | 'glass-wind';
 interface PlanetSpec {
   id: string;
   name: string;
+  enName: string;
   orbitR: number;
   radius: number;
   speedRatio: number; // relative to Earth = 1
@@ -32,12 +34,37 @@ interface PlanetSpec {
   hasMoon?: boolean;
   hasRings?: boolean;
   textureKind: 'mercury' | 'venus' | 'earth' | 'mars' | 'jupiter' | 'saturn';
+  // J2000.0 heliocentric mean ecliptic longitude elements (degrees)
+  j2000L0: number;
+  meanMotionDegPerDay: number;
+  periodLabel: string;
+  distanceAu: string;
+  note: string;
 }
+
+interface CelestialCardInfo {
+  id: string;
+  name: string;
+  enName: string;
+  periodLabel: string;
+  distanceAu: string;
+  note: string;
+}
+
+const SUN_INFO: CelestialCardInfo = {
+  id: 'sun',
+  name: '太阳',
+  enName: 'Sun',
+  periodLabel: '自转约 25.4 天',
+  distanceAu: '0.00 AU（中心恒星）',
+  note: '占据太阳系 99.86% 的质量，以引力与辐射主宰着所有行星的轨道节律。',
+};
 
 const PLANET_SPECS: PlanetSpec[] = [
   {
     id: 'mercury',
     name: '水星',
+    enName: 'Mercury',
     orbitR: 1.02,
     radius: 0.13,
     speedRatio: 2.35,
@@ -47,10 +74,16 @@ const PLANET_SPECS: PlanetSpec[] = [
     armBaseY: 0.88,
     explodeLift: 0.95,
     textureKind: 'mercury',
+    j2000L0: 252.2509,
+    meanMotionDegPerDay: 4.09233445,
+    periodLabel: '88.0 天',
+    distanceAu: '0.39 AU',
+    note: '距太阳最近的岩石行星，表面布满撞击坑，昼夜温差超过 600℃。',
   },
   {
     id: 'venus',
     name: '金星',
+    enName: 'Venus',
     orbitR: 1.48,
     radius: 0.19,
     speedRatio: 1.55,
@@ -60,10 +93,16 @@ const PLANET_SPECS: PlanetSpec[] = [
     armBaseY: 0.78,
     explodeLift: 1.45,
     textureKind: 'venus',
+    j2000L0: 181.9798,
+    meanMotionDegPerDay: 1.60213034,
+    periodLabel: '224.7 天',
+    distanceAu: '0.72 AU',
+    note: '裹挟浓密硫酸云层与失控温室效应，是夜空中除月亮外最亮的天体。',
   },
   {
     id: 'earth',
     name: '地球',
+    enName: 'Earth',
     orbitR: 2.02,
     radius: 0.22,
     speedRatio: 1.0,
@@ -74,10 +113,16 @@ const PLANET_SPECS: PlanetSpec[] = [
     explodeLift: 1.98,
     hasMoon: true,
     textureKind: 'earth',
+    j2000L0: 100.4665,
+    meanMotionDegPerDay: 0.98564736,
+    periodLabel: '365.25 天',
+    distanceAu: '1.00 AU',
+    note: '液态海洋与恰到好处的磁场保护，让它成为已知唯一孕育生命的蓝色星球。',
   },
   {
     id: 'mars',
     name: '火星',
+    enName: 'Mars',
     orbitR: 2.52,
     radius: 0.165,
     speedRatio: 0.68,
@@ -87,10 +132,16 @@ const PLANET_SPECS: PlanetSpec[] = [
     armBaseY: 0.58,
     explodeLift: 2.5,
     textureKind: 'mars',
+    j2000L0: 355.433,
+    meanMotionDegPerDay: 0.52403295,
+    periodLabel: '687.0 天',
+    distanceAu: '1.52 AU',
+    note: '氧化铁沙尘赋予它赤红面貌，并矗立着太阳系最高的奥林匹斯山。',
   },
   {
     id: 'jupiter',
     name: '木星',
+    enName: 'Jupiter',
     orbitR: 3.22,
     radius: 0.36,
     speedRatio: 0.36,
@@ -100,10 +151,16 @@ const PLANET_SPECS: PlanetSpec[] = [
     armBaseY: 0.46,
     explodeLift: 3.08,
     textureKind: 'jupiter',
+    j2000L0: 34.3515,
+    meanMotionDegPerDay: 0.08309121,
+    periodLabel: '11.86 年',
+    distanceAu: '5.20 AU',
+    note: '太阳系最大的气态巨行星，持续数世纪的大红斑风暴横跨其南半球。',
   },
   {
     id: 'saturn',
     name: '土星',
+    enName: 'Saturn',
     orbitR: 3.98,
     radius: 0.29,
     speedRatio: 0.22,
@@ -114,8 +171,46 @@ const PLANET_SPECS: PlanetSpec[] = [
     explodeLift: 3.68,
     hasRings: true,
     textureKind: 'saturn',
+    j2000L0: 50.0774,
+    meanMotionDegPerDay: 0.03345965,
+    periodLabel: '29.46 年',
+    distanceAu: '9.54 AU',
+    note: '由亿万冰晶与岩石碎片编织而成的壮丽行星环，是太阳系最典雅的剪影。',
   },
 ];
+
+const BODY_INFO_MAP: Record<string, CelestialCardInfo> = {
+  sun: SUN_INFO,
+  ...Object.fromEntries(
+    PLANET_SPECS.map((p) => [
+      p.id,
+      {
+        id: p.id,
+        name: p.name,
+        enName: p.enName,
+        periodLabel: p.periodLabel,
+        distanceAu: p.distanceAu,
+        note: p.note,
+      },
+    ])
+  ),
+};
+
+function getJulianDaysSinceJ2000(date: Date): number {
+  return (date.getTime() - Date.UTC(2000, 0, 1, 12, 0, 0)) / 86400000;
+}
+
+function normalizeRadians(angle: number): number {
+  const twoPi = Math.PI * 2;
+  return ((angle % twoPi) + twoPi) % twoPi;
+}
+
+function formatDateYMD(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 const DEFAULT_CAM_POS = new THREE.Vector3(7.9, 6.2, 9.9);
 const DEFAULT_CAM_TARGET = new THREE.Vector3(-0.35, 0.45, 0);
@@ -395,6 +490,10 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
+    const [selectedBody, setSelectedBody] = useState<CelestialCardInfo | null>(null);
+    const [syncToast, setSyncToast] = useState<string | null>(null);
+    const [syncToastVisible, setSyncToastVisible] = useState(false);
+
     const stateRef = useRef({
       explodeTarget: typeof values.explode === 'number' ? values.explode : 0,
       autoDrive: typeof values.autoDrive === 'boolean' ? values.autoDrive : true,
@@ -402,12 +501,24 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
       orbitSpeed: typeof values.orbitSpeed === 'number' ? values.orbitSpeed : 1.0,
       paused,
       muted,
+      selectedBodyId: null as string | null,
     });
 
     const resetFnRef = useRef<(() => void) | null>(null);
+    const syncTodayFnRef = useRef<(() => void) | null>(null);
     const captureFnRef = useRef<(() => string | null) | null>(null);
     const soundRef = useRef<DioramaSound | null>(null);
     const kickLoopRef = useRef<(() => void) | null>(null);
+    const toastFadeTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      return () => {
+        if (toastFadeTimerRef.current !== null) {
+          window.clearTimeout(toastFadeTimerRef.current);
+          toastFadeTimerRef.current = null;
+        }
+      };
+    }, []);
 
     useEffect(() => {
       onCanvasThemeChange?.('dark');
@@ -431,7 +542,11 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
     }, [muted]);
 
     useImperativeHandle(ref, () => ({
-      reset: () => resetFnRef.current?.(),
+      reset: () => {
+        stateRef.current.selectedBodyId = null;
+        setSelectedBody(null);
+        resetFnRef.current?.();
+      },
       setPaused: (p: boolean) => {
         stateRef.current.paused = p;
         if (!p) kickLoopRef.current?.();
@@ -441,6 +556,11 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         soundRef.current?.setMuted(m);
       },
       captureFrame: () => captureFnRef.current?.() ?? null,
+      triggerAction: (key: string) => {
+        if (key === 'syncToday') {
+          syncTodayFnRef.current?.();
+        }
+      },
     }));
 
     useEffect(() => {
@@ -771,7 +891,10 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         metalness: 0.1,
       });
       const sunSphere = new THREE.Mesh(new THREE.SphereGeometry(0.56, 32, 24), sunMat);
+      sunSphere.userData.bodyId = 'sun';
       sunGroup.add(sunSphere);
+
+      const clickableBodies: THREE.Object3D[] = [sunSphere];
 
       const coronaMat = new THREE.ShaderMaterial({
         transparent: true,
@@ -817,6 +940,8 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         glassMat: THREE.MeshPhysicalMaterial;
         windGroup: THREE.Group;
         moonPivot?: THREE.Group;
+        baseAngle: number;
+        armAngle: number;
       }
 
       const planetTextures: THREE.CanvasTexture[] = [];
@@ -906,7 +1031,17 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
           stateRef.current.skin === 'glass-wind' ? glassMat : classicMat
         );
         globeMesh.castShadow = true;
+        globeMesh.userData.bodyId = spec.id;
         globeGroup.add(globeMesh);
+
+        // Generous invisible hit sphere for effortless clicking on smaller planets
+        const bodyHit = new THREE.Mesh(
+          new THREE.SphereGeometry(Math.max(spec.radius * 1.45, 0.3), 10, 8),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        bodyHit.userData.bodyId = spec.id;
+        globeGroup.add(bodyHit);
+        clickableBodies.push(bodyHit);
 
         // Delicate flowing golden meridian/latitude wind-band rings (visible in 'glass-wind' skin)
         const windGroup = new THREE.Group();
@@ -976,6 +1111,8 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
           glassMat,
           windGroup,
           moonPivot,
+          baseAngle: spec.initialAngle,
+          armAngle: spec.initialAngle,
         });
       }
 
@@ -989,6 +1126,10 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
 
       let draggingCrank = false;
       let lastDragAngle = 0;
+      let pointerDownX = 0;
+      let pointerDownY = 0;
+      let suppressBodyClick = false;
+      let glideFactor = 10.0; // slows smoothly to 3.6 during ephemeris sync glide
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       const crankScreenCenter = new THREE.Vector3();
@@ -1002,7 +1143,22 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         return Math.atan2(clientY - sy, clientX - sx);
       };
 
+      const hitTestBody = (clientX: number, clientY: number): string | null => {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(clickableBodies, false);
+        for (const h of hits) {
+          const id = h.object.userData.bodyId as string | undefined;
+          if (id && BODY_INFO_MAP[id]) return id;
+        }
+        return null;
+      };
+
       const onPointerDown = (ev: PointerEvent) => {
+        pointerDownX = ev.clientX;
+        pointerDownY = ev.clientY;
         const rect = canvas.getBoundingClientRect();
         pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1010,6 +1166,7 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         const hits = raycaster.intersectObject(crankPivot, true);
         if (hits.length > 0) {
           draggingCrank = true;
+          suppressBodyClick = true;
           controls.enabled = false;
           canvas.style.cursor = 'grabbing';
           lastDragAngle = getPointerAngleAroundCrank(ev.clientX, ev.clientY);
@@ -1033,15 +1190,60 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
-        const hit = raycaster.intersectObject(crankPivot, true).length > 0;
-        canvas.style.cursor = hit ? 'grab' : 'default';
+        if (raycaster.intersectObject(crankPivot, true).length > 0) {
+          canvas.style.cursor = 'grab';
+          return;
+        }
+        const bodyId = hitTestBody(ev.clientX, ev.clientY);
+        canvas.style.cursor = bodyId ? 'pointer' : 'default';
       };
 
-      const onPointerUp = () => {
+      const applySelectionGlow = (blend: number) => {
+        const selId = stateRef.current.selectedBodyId;
+        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 3.4);
+        const sunTarget = selId === 'sun' ? 1.75 + pulse * 0.55 : 1.55;
+        sunMat.emissiveIntensity += (sunTarget - sunMat.emissiveIntensity) * blend;
+        const coronaTargetScale = selId === 'sun' ? 1.09 + pulse * 0.05 : 1.0;
+        corona.scale.setScalar(
+          corona.scale.x + (coronaTargetScale - corona.scale.x) * blend
+        );
+        for (const p of planets) {
+          const isSelected = selId === p.spec.id;
+          p.classicMat.emissive.set('#f5b856');
+          const classicTarget = isSelected ? 0.24 + pulse * 0.26 : 0;
+          p.classicMat.emissiveIntensity +=
+            (classicTarget - p.classicMat.emissiveIntensity) * blend;
+          const glassTarget = isSelected ? 0.36 + pulse * 0.3 : 0.16;
+          p.glassMat.emissiveIntensity +=
+            (glassTarget - p.glassMat.emissiveIntensity) * blend;
+        }
+      };
+
+      const onPointerUp = (ev: PointerEvent) => {
         if (draggingCrank) {
           draggingCrank = false;
           controls.enabled = true;
           canvas.style.cursor = 'grab';
+          return;
+        }
+        if (suppressBodyClick) {
+          suppressBodyClick = false;
+          return;
+        }
+        const dist = Math.hypot(ev.clientX - pointerDownX, ev.clientY - pointerDownY);
+        if (dist >= 5) return; // ignore orbit drags
+
+        const id = hitTestBody(ev.clientX, ev.clientY);
+        stateRef.current.selectedBodyId = id;
+        setSelectedBody(id ? BODY_INFO_MAP[id] : null);
+        if (id && !stateRef.current.muted) {
+          const chimeIdx =
+            id === 'sun' ? 0 : Math.max(1, PLANET_SPECS.findIndex((p) => p.id === id) + 1);
+          sound.playPentatonicChime(chimeIdx);
+        }
+        if (stateRef.current.paused) {
+          applySelectionGlow(1);
+          renderer.render(scene, camera);
         }
       };
 
@@ -1133,9 +1335,19 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
 
         coronaMat.uniforms.uTime.value = elapsed;
 
+        // Gentle warm emissive pulse on selected celestial body
+        applySelectionGlow(Math.min(1, dt * 8));
+
+        // Relax glide factor smoothly back toward responsive tracking after ephemeris sync
+        glideFactor += (10.0 - glideFactor) * Math.min(1, dt * 1.1);
+        const armLerp = Math.min(1, dt * glideFactor);
+
         for (const p of planets) {
-          p.armGroup.rotation.y = p.spec.initialAngle + masterPhase * p.spec.speedRatio;
+          const desiredAngle = p.baseAngle + masterPhase * p.spec.speedRatio;
+          p.armAngle += (desiredAngle - p.armAngle) * armLerp;
+          p.armGroup.rotation.y = p.armAngle;
           p.globeMesh.rotation.y += dt * (0.45 + p.spec.speedRatio * 0.15);
+
           if (p.moonPivot) {
             p.moonPivot.rotation.y = p.spec.initialAngle + masterPhase * 6.5;
           }
@@ -1175,7 +1387,50 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
         controls.target.copy(DEFAULT_CAM_TARGET);
         controls.update();
         crankVelocity = 0;
+        for (const p of planets) {
+          p.baseAngle = p.spec.initialAngle - masterPhase * p.spec.speedRatio;
+          p.armAngle = p.spec.initialAngle;
+        }
+        glideFactor = 10.0;
         stepFrame(0.016);
+      };
+
+      syncTodayFnRef.current = () => {
+        const now = new Date();
+        const d = getJulianDaysSinceJ2000(now);
+        const twoPi = Math.PI * 2;
+        for (const p of planets) {
+          const lonDeg = p.spec.j2000L0 + p.spec.meanMotionDegPerDay * d;
+          const targetLon = normalizeRadians((lonDeg * Math.PI) / 180);
+          // Shortest angular arc from current arm position to today's true longitude
+          const currentMod = normalizeRadians(p.armAngle);
+          let delta = targetLon - currentMod;
+          if (delta > Math.PI) delta -= twoPi;
+          if (delta < -Math.PI) delta += twoPi;
+          const targetAngle = p.armAngle + delta;
+          p.baseAngle = targetAngle - masterPhase * p.spec.speedRatio;
+          if (stateRef.current.paused) {
+            p.armAngle = targetAngle;
+            p.armGroup.rotation.y = targetAngle;
+          }
+        }
+        glideFactor = 3.2; // graceful spring-like glide to today's ephemeris
+        if (!stateRef.current.muted) {
+          sound.playGlassChime();
+        }
+        const label = `已同步今日真实星历 · ${formatDateYMD(now)}`;
+        setSyncToast(label);
+        setSyncToastVisible(true);
+        if (toastFadeTimerRef.current !== null) {
+          window.clearTimeout(toastFadeTimerRef.current);
+        }
+        toastFadeTimerRef.current = window.setTimeout(() => {
+          setSyncToastVisible(false);
+          toastFadeTimerRef.current = null;
+        }, 4000);
+        if (stateRef.current.paused) {
+          renderer.render(scene, camera);
+        }
       };
 
       captureFnRef.current = () => captureRendererFrame(renderer, scene, camera);
@@ -1210,8 +1465,56 @@ const BrassOrrery = forwardRef<SceneHandle, SceneProps>(
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full outline-none" />
-        <div className="pointer-events-none absolute bottom-5 left-5 rounded-full border border-amber-200/20 bg-neutral-950/60 px-3.5 py-1.5 text-[11px] tracking-wide text-amber-100/80 backdrop-blur-md">
-          拖动右侧黄铜摇柄可手动旋转行星轨道
+
+        <div className="pointer-events-none absolute bottom-16 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2 md:bottom-4">
+          {/* Brief ephemeris sync confirmation pill (auto-fades after 4s) */}
+          {syncToast && (
+            <div
+              className={`rounded-full border border-amber-200/25 bg-neutral-950/70 px-3.5 py-1.5 text-[11px] tracking-wide text-amber-200/95 backdrop-blur-md transition-opacity duration-700 ${
+                syncToastVisible ? 'opacity-100' : 'opacity-0'
+              }`}
+            >
+              {syncToast}
+            </div>
+          )}
+
+          {/* Restrained astronomy card for clicked Sun or planet */}
+          {selectedBody && (
+            <div className="pointer-events-auto max-w-xs rounded-xl border border-amber-200/25 bg-neutral-950/78 px-4 py-3 text-neutral-100 shadow-xl backdrop-blur-md">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-xs font-semibold tracking-wide text-amber-200">
+                    {selectedBody.name}
+                  </span>
+                  <span className="text-[10px] tracking-wider text-amber-100/45">
+                    {selectedBody.enName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stateRef.current.selectedBodyId = null;
+                    setSelectedBody(null);
+                  }}
+                  className="text-[10px] text-neutral-400 transition hover:text-neutral-200"
+                >
+                  收起
+                </button>
+              </div>
+              <div className="mt-1.5 flex items-center gap-3 text-[10px] text-amber-100/70">
+                <span>周期 · {selectedBody.periodLabel}</span>
+                <span className="text-amber-200/25">|</span>
+                <span>距离 · {selectedBody.distanceAu}</span>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-300">
+                {selectedBody.note}
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-full border border-amber-200/20 bg-neutral-950/60 px-3.5 py-1.5 text-[11px] tracking-wide text-amber-100/80 backdrop-blur-md">
+            拖动右侧黄铜摇柄旋转轨道 · 点击天体查看资料
+          </div>
         </div>
       </div>
     );

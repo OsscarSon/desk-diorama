@@ -32,6 +32,65 @@ const AXIAL_DIRS: ReadonlyArray<readonly [number, number]> = [
 ];
 
 const AUTO_CYCLE: readonly TileType[] = ['cottage', 'forest', 'terrace', 'stream'];
+const STORAGE_KEY = 'desk-diorama:hex-island-v1';
+
+interface SavedHexIsland {
+  theme?: ThemeId;
+  tiles?: Record<string, TileType>;
+}
+
+function isValidTileType(value: unknown): value is TileType {
+  return (
+    value === 'forest' ||
+    value === 'stream' ||
+    value === 'cottage' ||
+    value === 'terrace'
+  );
+}
+
+function loadSavedIsland(): SavedHexIsland | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const result: SavedHexIsland = {};
+    if (obj.theme === 'autumn' || obj.theme === 'coastal' || obj.theme === 'tropical') {
+      result.theme = obj.theme;
+    }
+    if (obj.tiles && typeof obj.tiles === 'object' && !Array.isArray(obj.tiles)) {
+      const tilesRecord = obj.tiles as Record<string, unknown>;
+      const validTiles: Record<string, TileType> = {};
+      for (const [k, v] of Object.entries(tilesRecord)) {
+        if (isValidTileType(v)) {
+          validTiles[k] = v;
+        }
+      }
+      result.tiles = validTiles;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function persistIslandState(theme: ThemeId, slots: Map<string, SlotData>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const tiles: Record<string, TileType> = {};
+    for (const [key, slot] of slots.entries()) {
+      if (slot.type) {
+        tiles[key] = slot.type;
+      }
+    }
+    const payload: SavedHexIsland = { theme, tiles };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or privacy mode errors
+  }
+}
 
 interface ThemePalette {
   id: ThemeId;
@@ -1480,8 +1539,34 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         }
       };
 
+      const saveState = () => {
+        persistIslandState(stateRef.current.theme, slots);
+      };
+
+      const restoreFromSaved = (saved: SavedHexIsland | null): boolean => {
+        if (!saved?.tiles) return false;
+        for (const slot of slots.values()) {
+          slot.type = null;
+        }
+        for (const [key, tileType] of Object.entries(saved.tiles)) {
+          const slot = slots.get(key);
+          if (slot) slot.type = tileType;
+        }
+        for (const slot of slots.values()) {
+          rebuildTile(slot, false);
+        }
+        return true;
+      };
+
+      const savedState = loadSavedIsland();
+      if (savedState?.theme) {
+        stateRef.current.theme = savedState.theme;
+      }
+
       applyTheme();
-      seedStarterVillage();
+      if (!restoreFromSaved(savedState)) {
+        seedStarterVillage();
+      }
 
       // === Fill Random Action ===
       const fillRandomEmpty = () => {
@@ -1525,6 +1610,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           }
         }
         sound.playPentatonicChime(placedCount++);
+        saveState();
       };
 
       // === Raycasting & Click/Right-Click Interaction ===
@@ -1594,6 +1680,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           placedCount++;
           sound.playPentatonicChime(slot.q + slot.r + placedCount);
           cursorMesh.position.y = TILE_TOP_Y + 0.065;
+          saveState();
         } else if (e.button === 2) {
           // Right-click: clear tile back to empty slot
           if (slot.type !== null) {
@@ -1602,6 +1689,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             refreshNeighbors(slot);
             sound.playWoodPop(slot.q - slot.r);
             cursorMesh.position.y = 0.12;
+            saveState();
           }
         }
       };
@@ -1738,6 +1826,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         if (stateRef.current.theme !== prevTheme) {
           prevTheme = stateRef.current.theme;
           applyTheme();
+          saveState();
           sound.playSwitchClick();
           if (stateRef.current.paused) renderFrame();
         }
@@ -1746,6 +1835,7 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       const triggerReset = () => {
         autoIndex = 0;
         seedStarterVillage();
+        saveState();
         camera.position.set(0.2, 10.6, 13.8);
         controls.target.set(0, 0.1, 0);
         controls.update();
