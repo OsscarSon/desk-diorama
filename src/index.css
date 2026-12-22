@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  body {
+    font-family:
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei",
+      "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+      sans-serif;
+  }
+}
+
+/* Subtle scrollbar for sidebar and overview modal */
+.diorama-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(161, 161, 170, 0.25) transparent;
+}
+
+.diorama-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.diorama-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.diorama-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(161, 161, 170, 0.25);
+  border-radius: 9999px;
+}
+
+.diorama-scroll-light {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(68, 64, 60, 0.22) transparent;
+}
+
+.diorama-scroll-light::-webkit-scrollbar {
+  width: 5px;
+}
+
+.diorama-scroll-light::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.diorama-scroll-light::-webkit-scrollbar-thumb {
+  background-color: rgba(68, 64, 60, 0.22);
+  border-radius: 9999px;
+}
+
+/* Minimal range sliders */
+input[type="range"].diorama-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].diorama-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--range-thumb, #f4f4f5);
+  border: 1.5px solid var(--range-thumb-border, rgba(24, 24, 27, 0.45));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease;
+}
+
+input[type="range"].diorama-range::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type="range"].diorama-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--range-thumb, #f4f4f5);
+  border: 1.5px solid var(--range-thumb-border, rgba(24, 24, 27, 0.45));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease;
+}
+
+input[type="range"].diorama-range::-moz-range-thumb:hover {
+  transform: scale(1.12);
+}

@@ -1,0 +1,28 @@
+# Credits & Open-Source Attributions
+
+This file tracks all third-party libraries, algorithm references, and visual inspirations used in **桌面微景观与视觉展馆 (`desk-diorama`)**.
+
+## Core Dependencies
+
+| Package | License | Purpose |
+| --- | --- | --- |
+| [React](https://github.com/facebook/react) | MIT | UI runtime & component lifecycle |
+| [Vite](https://github.com/vitejs/vite) | MIT | Static bundling & dev server |
+| [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) | MIT | Utility-first styling (`@tailwindcss/vite` v4) |
+| [lucide-react](https://github.com/lucide-icons/lucide) | ISC | Minimal vector UI icons |
+| [TypeScript](https://github.com/microsoft/TypeScript) | Apache-2.0 | Static typing |
+| [Three.js](https://github.com/mrdoob/three.js) | MIT | Real-time 3D WebGL rendering, OrbitControls, procedural geometries & shaders |
+| [simplex-noise](https://github.com/jwagner/simplex-noise.js) | MIT | Procedural terrain & organic variation for meadow/diorama scenes |
+
+## Algorithm & Visual Inspirations
+
+All scenes are implemented independently in TypeScript, Three.js, GLSL, and native Web Audio API.
+
+| Reference | License / Type | Notes |
+| --- | --- | --- |
+| [PavelDoGreat/WebGL-Fluid-Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation) | MIT | Architectural reference for the 2D Eulerian Navier-Stokes multi-pass pipeline in `fluid-canvas`. |
+| [cambecc/earth](https://github.com/cambecc/earth) | MIT | Visual inspiration for spherical wind/current flow streamline particles in `flow-globe`. |
+| Townscaper (Oskar Stålberg) | Design inspiration | Pastel coastal town silhouettes, arches, and pitched-roof adjacency feel for `townscaper-mini`. |
+| Tiny Glade (Pounce Light) | Design inspiration | Freeform mossy cobblestone ruins, arches, and peaceful meadow mood for `meadow-ruins`. |
+| Dorfromantik (Toukana Interactive) | Design inspiration | Relaxed hexagonal tile placement and color harmony for `hex-island`. |
+| Bartosz Ciechanowski interactive essays | Design inspiration | Clean exploded mechanical horology aesthetic and accurate gear ratios for `mechanical-exploded`. |
