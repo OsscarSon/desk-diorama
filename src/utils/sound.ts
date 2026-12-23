@@ -681,6 +681,119 @@ export class DioramaSound {
     });
   }
 
+  /**
+   * Warm low-passed lo-fi kick thump or crisp woodblock rimshot for hex-island windmill hexes.
+   */
+  public playLoFiDrum(kind: 'kick' | 'rim'): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (kind === 'kick') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(132, now);
+      osc.frequency.exponentialRampToValueAtTime(46, now + 0.14);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.22);
+    } else {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1480;
+      filter.Q.value = 3.2;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(920, now);
+      osc.frequency.exponentialRampToValueAtTime(620, now + 0.045);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.09);
+    }
+  }
+
+  /**
+   * Lush warm pentatonic triad pad chord for hex-island firefly shrine hexes.
+   */
+  public playWarmChord(step = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.ensureToneAcousticBus();
+    const chords: Array<[number, number, number]> = [
+      [261.63, 329.63, 392.0], // C major
+      [293.66, 392.0, 440.0], // Dsus
+      [329.63, 392.0, 493.88], // Em
+      [220.0, 261.63, 329.63], // Am
+    ];
+    const triad = chords[Math.abs(step) % chords.length];
+
+    if (this.toneReady && this.toneCelesta && this.toneModule) {
+      try {
+        this.toneCelesta.triggerAttackRelease(triad, '1.2', undefined, 0.16);
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const now = ctx.currentTime;
+    triad.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === 1 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.036, now + 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 1.4);
+    });
+  }
+
+  /**
+   * Crisp rate-limited porcelain clink/tinkle harmonics for ceramic impacts.
+   */
+  public playCeramicShatter(intensity = 0.7): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastClinkAt < 62) return;
+    this.lastClinkAt = nowMs;
+
+    const clamped = Math.max(0.15, Math.min(1.0, intensity));
+    const now = ctx.currentTime;
+    const freqs = [2450, 3180, 4210, 5120];
+    freqs.forEach((base, idx) => {
+      const t0 = now + idx * 0.012;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * (0.94 + Math.random() * 0.12), t0);
+      const amp = (0.042 / (idx * 0.45 + 1)) * clamped;
+      const dur = 0.09 + Math.random() * 0.09;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(amp, t0 + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    });
+  }
+
   public setSandRake(active: boolean, intensity = 0.5): void {
     if (this.disposed) return;
     if (!active || this.muted) {

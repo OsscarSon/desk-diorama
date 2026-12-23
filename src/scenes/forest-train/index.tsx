@@ -14,7 +14,7 @@ import {
 } from '../../utils/threeHelpers';
 import { createDioramaComposer } from '../../utils/postFX';
 import { createPBRMaterialMaps } from '../../utils/pbrTextures';
-import { createMiniPerson } from '../../utils/miniPeople';
+import { createMiniPerson, type MiniPersonHandle } from '../../utils/miniPeople';
 import { DioramaSound } from '../../utils/sound';
 import {
   createMiniOrangeCat,
@@ -25,11 +25,61 @@ import {
 
 type LightingMode = 'day' | 'dusk' | 'night';
 type TrackLoop = 'outer' | 'inner';
+type StopId = 'west' | 'east' | 'north';
 
 interface TrainSettings {
   lighting: LightingMode;
   trackLoop: TrackLoop;
   trainSpeed: number;
+  dispatchMode: boolean;
+}
+
+interface StopDef {
+  id: StopId;
+  label: string;
+  loop: TrackLoop;
+  pickupPos: THREE.Vector3;
+  beaconGroup: THREE.Group;
+  beaconMat: THREE.MeshBasicMaterial;
+  beaconHaloMat: THREE.MeshBasicMaterial;
+  beaconBaseY: number;
+  passenger: MiniPersonHandle;
+  active: boolean;
+  boardingTimer: number;
+  cooldown: number;
+}
+
+const DELIVERED_STORAGE_KEY = 'desk-diorama:train-delivered';
+const MAX_ACTIVE_ORDERS = 2;
+const STOP_LABELS: Record<StopId, string> = {
+  west: '山谷小站',
+  east: '东岸溪畔台',
+  north: '北坡木屋站',
+};
+
+function loadDeliveredCount(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(DELIVERED_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveDeliveredCount(count: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DELIVERED_STORAGE_KEY, String(count));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function computeValleyLevel(delivered: number): number {
+  return Math.min(5, 1 + Math.floor(delivered / 4));
 }
 
 interface TrainUnit {
@@ -794,10 +844,18 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       lighting: resolveTrainLighting((values.lighting as LightingMode) ?? 'dusk', globalRealTime),
       trackLoop: (values.trackLoop as TrackLoop) ?? 'outer',
       trainSpeed: typeof values.trainSpeed === 'number' ? values.trainSpeed : 1.0,
+      dispatchMode: values.dispatchMode !== false,
     });
     const pausedRef = useRef<boolean>(paused);
     const mutedRef = useRef<boolean>(muted);
     const soundRef = useRef<DioramaSound | null>(null);
+    const [dispatchMode, setDispatchMode] = useState<boolean>(values.dispatchMode !== false);
+    const [deliveredCount, setDeliveredCount] = useState<number>(() => loadDeliveredCount());
+    const [activeStopIds, setActiveStopIds] = useState<StopId[]>(['east', 'north']);
+    const [activeLoop, setActiveLoop] = useState<TrackLoop>(
+      (values.trackLoop as TrackLoop) ?? 'outer'
+    );
+    const deliveredRef = useRef<number>(deliveredCount);
     const [catToast, setCatToast] = useState<string | null>(null);
     const toastTimerRef = useRef<number | null>(null);
     const mountedRef = useRef<boolean>(true);
@@ -830,6 +888,7 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
     const setPausedFnRef = useRef<((next: boolean) => void) | null>(null);
     const applyLightingFnRef = useRef<((mode: LightingMode) => void) | null>(null);
     const applySwitchFnRef = useRef<((loop: TrackLoop, playSound: boolean) => void) | null>(null);
+    const applyDispatchModeFnRef = useRef<((enabled: boolean) => void) | null>(null);
 
     useEffect(() => {
       onCanvasThemeChange?.('dark');
@@ -842,14 +901,17 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       );
       const nextLoop = (values.trackLoop as TrackLoop) || 'outer';
       const nextSpeed = typeof values.trainSpeed === 'number' ? values.trainSpeed : 1.0;
+      const nextDispatch = values.dispatchMode !== false;
 
       const prevLighting = settingsRef.current.lighting;
       const prevLoop = settingsRef.current.trackLoop;
+      const prevDispatch = settingsRef.current.dispatchMode;
 
       settingsRef.current = {
         lighting: nextLighting,
         trackLoop: nextLoop,
         trainSpeed: nextSpeed,
+        dispatchMode: nextDispatch,
       };
 
       if (prevLighting !== nextLighting) {
@@ -858,7 +920,11 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       if (prevLoop !== nextLoop) {
         applySwitchFnRef.current?.(nextLoop, false);
       }
-    }, [values.lighting, values.trackLoop, values.trainSpeed, globalRealTime]);
+      if (prevDispatch !== nextDispatch) {
+        setDispatchMode(nextDispatch);
+        applyDispatchModeFnRef.current?.(nextDispatch);
+      }
+    }, [values.lighting, values.trackLoop, values.trainSpeed, values.dispatchMode, globalRealTime]);
 
     useEffect(() => {
       pausedRef.current = paused;
@@ -976,6 +1042,36 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         brookSamples.push(brookCurve.getPointAt(i / 99));
       }
 
+      // Compute exact track anchor points & platform positions for all 3 stops
+      const upRef = new THREE.Vector3(0, 1, 0);
+      const stationPos = new THREE.Vector3(-4.02, TRACK_Y - 0.04, 0.82);
+      let westStopU = 0.79;
+      let bestWestDist = Infinity;
+      for (let i = 0; i < 200; i++) {
+        const u = i / 200;
+        const p = outerCurve.getPointAt(u);
+        const d = Math.hypot(p.x - stationPos.x, p.z - stationPos.z);
+        if (d < bestWestDist) {
+          bestWestDist = d;
+          westStopU = u;
+        }
+      }
+      const westTrackPt = outerCurve.getPointAt(westStopU);
+
+      // 东岸溪畔台 (outer loop, eastern riverside bank past trestle bridge)
+      const eastStopU = 0.24;
+      const eastTrackPt = outerCurve.getPointAt(eastStopU);
+      const eastTan = outerCurve.getTangentAt(eastStopU).setY(0).normalize();
+      const eastRight = new THREE.Vector3().crossVectors(eastTan, upRef).normalize();
+      const eastHaltPos = eastTrackPt.clone().addScaledVector(eastRight, -0.68).setY(TRACK_Y - 0.04);
+
+      // 北坡木屋站 (inner loop, just outside west tunnel portal facing cabin slope)
+      const northStopU = 0.66;
+      const northTrackPt = innerCurve.getPointAt(northStopU);
+      const northTan = innerCurve.getTangentAt(northStopU).setY(0).normalize();
+      const northRight = new THREE.Vector3().crossVectors(northTan, upRef).normalize();
+      const northHaltPos = northTrackPt.clone().addScaledVector(northRight, -0.66).setY(TRACK_Y - 0.04);
+
       // ---- 1. Bevelled Walnut Tabletop Plinth ----
       const walnutMaps = createPBRMaterialMaps('walnut', { repeatX: 3, repeatY: 3 });
       const plinthMat = new THREE.MeshStandardMaterial({
@@ -1057,11 +1153,21 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           h = THREE.MathUtils.lerp(-0.24, h, bt);
         }
 
-        // Keep station platform pocket level
+        // Keep station platform pockets level
         const dStation = Math.hypot((x + 3.92) * 1.15, (z - 0.85) * 0.85);
         if (dStation < 0.88) {
           const st = THREE.MathUtils.smoothstep(dStation, 0.45, 0.88);
           h = THREE.MathUtils.lerp(TRACK_Y - 0.06, h, st);
+        }
+        const dEastHalt = Math.hypot(x - eastHaltPos.x, z - eastHaltPos.z);
+        if (dEastHalt < 0.78) {
+          const et = THREE.MathUtils.smoothstep(dEastHalt, 0.4, 0.78);
+          h = THREE.MathUtils.lerp(TRACK_Y - 0.08, h, et);
+        }
+        const dNorthHalt = Math.hypot(x - northHaltPos.x, z - northHaltPos.z);
+        if (dNorthHalt < 0.78) {
+          const nt = THREE.MathUtils.smoothstep(dNorthHalt, 0.4, 0.78);
+          h = THREE.MathUtils.lerp(TRACK_Y - 0.08, h, nt);
         }
 
         // Taper smoothly into walnut rim
@@ -1500,7 +1606,6 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
 
       // ---- 7. Timber Station Platform (山谷小站) ----
       const stationGroup = new THREE.Group();
-      const stationPos = new THREE.Vector3(-4.02, TRACK_Y - 0.04, 0.82);
       stationGroup.position.copy(stationPos);
       stationGroup.rotation.y = Math.PI / 2 - 0.08; // Parallel along west inner-outer pocket
 
@@ -1616,6 +1721,256 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
 
       dioramaRoot.add(stationGroup);
 
+      // ---- 7b. Two New Charming Mini Halts (东岸溪畔台 & 北坡木屋站) & Dispatch Stops ----
+      const haltLights: THREE.PointLight[] = [];
+      const extraSignTextures: THREE.CanvasTexture[] = [];
+
+      const createBeaconRing = (colorHex: number) => {
+        const beaconGroup = new THREE.Group();
+        const beaconMat = new THREE.MeshBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: 0.92,
+          toneMapped: false,
+        });
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.028, 8, 28), beaconMat);
+        ring.rotation.x = Math.PI / 2;
+        beaconGroup.add(ring);
+
+        const beaconHaloMat = new THREE.MeshBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: 0.34,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        });
+        const halo = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.3, 28), beaconHaloMat);
+        halo.rotation.x = Math.PI / 2;
+        beaconGroup.add(halo);
+
+        const dot = new THREE.Mesh(new THREE.OctahedronGeometry(0.068, 0), beaconMat);
+        dot.position.y = 0.16;
+        beaconGroup.add(dot);
+
+        return { beaconGroup, beaconMat, beaconHaloMat };
+      };
+
+      const createMiniHalt = (
+        label: string,
+        signBg: string,
+        signAccent: string,
+        haltPos: THREE.Vector3,
+        trackPt: THREE.Vector3
+      ): THREE.Group => {
+        const halt = new THREE.Group();
+        halt.position.copy(haltPos);
+        const towardTrack = new THREE.Vector3(trackPt.x - haltPos.x, 0, trackPt.z - haltPos.z).normalize();
+        const xAxis = new THREE.Vector3().crossVectors(upVec, towardTrack).normalize();
+        halt.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, upVec, towardTrack));
+
+        // Compact timber dock deck (top strictly at local y = 0.14)
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.14, 0.48), platformMat);
+        deck.position.y = 0.07;
+        deck.castShadow = true;
+        deck.receiveShadow = true;
+        halt.add(deck);
+
+        // Timber fascia edge strip facing the track
+        const edgeStrip = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.032, 0.04), darkTimberMat);
+        edgeStrip.position.set(0, 0.125, 0.23);
+        halt.add(edgeStrip);
+
+        // Corner timber stilts grounding deck cleanly into slope
+        for (const sx of [-0.46, 0.46]) {
+          for (const sz of [-0.16, 0.16]) {
+            const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.36, 0.065), darkTimberMat);
+            stilt.position.set(sx, -0.14, sz);
+            stilt.castShadow = true;
+            halt.add(stilt);
+          }
+        }
+
+        // Tiny timber shelter posts & pitched roof (set toward back edge away from rail)
+        for (const px of [-0.34, 0.34]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.56, 7), darkTimberMat);
+          post.position.set(px, 0.41, -0.12);
+          post.castShadow = true;
+          halt.add(post);
+        }
+        const roof = new THREE.Mesh(
+          new THREE.BoxGeometry(0.86, 0.052, 0.42),
+          new THREE.MeshStandardMaterial({ color: 0x3b5241, roughness: 0.82, flatShading: true })
+        );
+        roof.position.set(0, 0.71, -0.09);
+        roof.rotation.x = -0.16;
+        roof.castShadow = true;
+        halt.add(roof);
+
+        // Small wooden waiting bench
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.036, 0.13), timberMat);
+        bench.position.set(0.14, 0.23, -0.11);
+        bench.castShadow = true;
+        halt.add(bench);
+
+        // Double-sided wooden signpost
+        const haltSignTex = createSignTexture(label, signBg, '#f9ebd0', signAccent, 256, 76);
+        extraSignTextures.push(haltSignTex);
+        const haltSignMat = new THREE.MeshStandardMaterial({ map: haltSignTex, roughness: 0.5 });
+        const signA = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.22, 0.032), haltSignMat);
+        signA.position.set(0, 0.85, -0.09);
+        const signB = signA.clone();
+        signB.position.set(0, 0.58, -0.14);
+        signB.rotation.y = Math.PI;
+        halt.add(signA, signB);
+
+        // Warm glowing lantern (toneMapped: false via shared lampMat)
+        const lPost = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.018, 0.026, 0.66, 8),
+          new THREE.MeshStandardMaterial({ color: 0x26282d, metalness: 0.7 })
+        );
+        lPost.position.set(0.46, 0.44, 0.11);
+        const lBulb = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), lampMat);
+        lBulb.position.set(0.46, 0.79, 0.11);
+        const hLight = new THREE.PointLight(0xffb85c, 1.5, 3.2);
+        hLight.position.set(0.46, 0.82, 0.11);
+        haltLights.push(hLight);
+        halt.add(lPost, lBulb, hLight);
+
+        dioramaRoot.add(halt);
+        return halt;
+      };
+
+      const eastHaltGroup = createMiniHalt(
+        '东岸溪畔台',
+        '#2b4036',
+        '#f59e0b',
+        eastHaltPos,
+        eastTrackPt
+      );
+      const northHaltGroup = createMiniHalt(
+        '北坡木屋站',
+        '#22354a',
+        '#38bdf8',
+        northHaltPos,
+        northTrackPt
+      );
+
+      // Dispatch waiting passengers (strictly grounded on each stop's platform top local y = 0.14)
+      const dispatchWestPassenger = createMiniPerson({
+        id: 'dispatch-west',
+        label: 'West Dispatch Passenger',
+        pose: 'stand-station',
+        scale: 0.72,
+        outfitColor: '#e07a5f',
+        scarfColor: '#f4c95d',
+        hairStyle: 'ponytail',
+        prop: 'suitcase',
+      });
+      dispatchWestPassenger.group.position.set(0.14, 0.14, -0.24);
+      dispatchWestPassenger.group.rotation.y = Math.PI;
+      stationGroup.add(dispatchWestPassenger.group);
+
+      const dispatchEastPassenger = createMiniPerson({
+        id: 'dispatch-east',
+        label: 'East Dispatch Passenger',
+        pose: 'stand-station',
+        scale: 0.72,
+        outfitColor: '#d9922b',
+        hat: 'straw-hat',
+        hatColor: '#ecd298',
+        prop: 'lantern',
+      });
+      dispatchEastPassenger.group.position.set(-0.22, 0.14, 0.11);
+      dispatchEastPassenger.group.rotation.y = 0;
+      eastHaltGroup.add(dispatchEastPassenger.group);
+
+      const dispatchNorthPassenger = createMiniPerson({
+        id: 'dispatch-north',
+        label: 'North Dispatch Passenger',
+        pose: 'stand-station',
+        scale: 0.72,
+        outfitColor: '#4d8fc9',
+        hat: 'beret',
+        hatColor: '#f3ead8',
+        prop: 'coffee',
+      });
+      dispatchNorthPassenger.group.position.set(-0.2, 0.14, 0.11);
+      dispatchNorthPassenger.group.rotation.y = 0;
+      northHaltGroup.add(dispatchNorthPassenger.group);
+
+      const dispatchPeople = [dispatchWestPassenger, dispatchEastPassenger, dispatchNorthPassenger];
+      const dispatchPeopleIds = ['dispatch-west', 'dispatch-east', 'dispatch-north'];
+
+      // Glowing beacon rings: warm amber (#f59e0b) for outer loop, sky blue (#38bdf8) for inner loop
+      const westBeacon = createBeaconRing(0xf59e0b);
+      westBeacon.beaconGroup.position.set(0, 1.48, 0);
+      stationGroup.add(westBeacon.beaconGroup);
+
+      const eastBeacon = createBeaconRing(0xf59e0b);
+      eastBeacon.beaconGroup.position.set(0, 1.38, 0);
+      eastHaltGroup.add(eastBeacon.beaconGroup);
+
+      const northBeacon = createBeaconRing(0x38bdf8);
+      northBeacon.beaconGroup.position.set(0, 1.38, 0);
+      northHaltGroup.add(northBeacon.beaconGroup);
+
+      const stops: StopDef[] = [
+        {
+          id: 'west',
+          label: STOP_LABELS.west,
+          loop: 'outer',
+          pickupPos: westTrackPt.clone(),
+          beaconGroup: westBeacon.beaconGroup,
+          beaconMat: westBeacon.beaconMat,
+          beaconHaloMat: westBeacon.beaconHaloMat,
+          beaconBaseY: 1.48,
+          passenger: dispatchWestPassenger,
+          active: false,
+          boardingTimer: 0,
+          cooldown: 0,
+        },
+        {
+          id: 'east',
+          label: STOP_LABELS.east,
+          loop: 'outer',
+          pickupPos: eastTrackPt.clone(),
+          beaconGroup: eastBeacon.beaconGroup,
+          beaconMat: eastBeacon.beaconMat,
+          beaconHaloMat: eastBeacon.beaconHaloMat,
+          beaconBaseY: 1.38,
+          passenger: dispatchEastPassenger,
+          active: true,
+          boardingTimer: 0,
+          cooldown: 0,
+        },
+        {
+          id: 'north',
+          label: STOP_LABELS.north,
+          loop: 'inner',
+          pickupPos: northTrackPt.clone(),
+          beaconGroup: northBeacon.beaconGroup,
+          beaconMat: northBeacon.beaconMat,
+          beaconHaloMat: northBeacon.beaconHaloMat,
+          beaconBaseY: 1.38,
+          passenger: dispatchNorthPassenger,
+          active: true,
+          boardingTimer: 0,
+          cooldown: 0,
+        },
+      ];
+
+      const syncStopVisuals = () => {
+        const enabled = settingsRef.current.dispatchMode;
+        for (const s of stops) {
+          s.beaconGroup.visible = enabled && s.active;
+          s.passenger.group.visible = enabled && (s.active || s.boardingTimer > 0);
+        }
+      };
+      syncStopVisuals();
+      setActiveStopIds(stops.filter((s) => s.active).map((s) => s.id));
+
       // ---- 8. Cozy Log Cabin in Central Alpine Meadow ----
       const windowGlowMat = new THREE.MeshStandardMaterial({
         color: 0xffdf9e,
@@ -1729,6 +2084,8 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         if (distToSamples(tx, tz, brookSamples) < 0.72) continue;
         if (Math.hypot(tx + 0.55, tz + 0.05) < 1.55) continue; // Cabin clearing
         if (Math.hypot(tx + 4.02, tz - 0.82) < 1.35) continue; // Station clearing
+        if (Math.hypot(tx - eastHaltPos.x, tz - eastHaltPos.z) < 1.25) continue; // East halt clearing
+        if (Math.hypot(tx - northHaltPos.x, tz - northHaltPos.z) < 1.25) continue; // North halt clearing
         if (Math.hypot(tx - 0.75, tz - 4.44) < 0.95) continue; // Switch lever clearing
         if (tz < -1.8 && Math.abs(tx) < 2.2) continue; // Tunnel portal corridor (already crowned)
 
@@ -1758,6 +2115,8 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         if (distToSamples(bx, bz, outerSamples) < 0.68) continue;
         if (distToSamples(bx, bz, innerSamples) < 0.68) continue;
         if (Math.hypot(bx + 0.55, bz + 0.05) < 1.15) continue;
+        if (Math.hypot(bx - eastHaltPos.x, bz - eastHaltPos.z) < 1.1) continue;
+        if (Math.hypot(bx - northHaltPos.x, bz - northHaltPos.z) < 1.1) continue;
 
         const boulder = new THREE.Mesh(
           new THREE.DodecahedronGeometry(0.14 + rand() * 0.16, 0),
@@ -1801,6 +2160,52 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       });
       const fireflyPoints = new THREE.Points(fireflyGeom, fireflyMat);
       dioramaRoot.add(fireflyPoints);
+
+      // Valley prosperity twinkling golden fireflies (progressively unlocked as Lv.1 -> Lv.5)
+      const MAX_PROSPERITY_FIREFLIES = 52;
+      const prosperityPositions = new Float32Array(MAX_PROSPERITY_FIREFLIES * 3);
+      const prosperityItems: FireflyItem[] = [];
+      for (let i = 0; i < MAX_PROSPERITY_FIREFLIES; i++) {
+        const f: FireflyItem = {
+          angle: rand() * Math.PI * 2,
+          radius: 0.75 + rand() * 4.85,
+          baseY: 0.7 + rand() * 1.95,
+          speed: 0.1 + rand() * 0.24,
+          phase: rand() * Math.PI * 2,
+        };
+        prosperityItems.push(f);
+        prosperityPositions[i * 3] = Math.cos(f.angle) * f.radius;
+        prosperityPositions[i * 3 + 1] = f.baseY;
+        prosperityPositions[i * 3 + 2] = Math.sin(f.angle) * f.radius;
+      }
+      const prosperityGeom = new THREE.BufferGeometry();
+      prosperityGeom.setAttribute('position', new THREE.BufferAttribute(prosperityPositions, 3));
+      const prosperityTex = createSoftGlowTexture('rgba(255,238,140,1)', 'rgba(245,158,11,0.34)');
+      const prosperityMat = new THREE.PointsMaterial({
+        size: 0.34,
+        map: prosperityTex,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      });
+      const prosperityPoints = new THREE.Points(prosperityGeom, prosperityMat);
+      const updateProsperityDrawRange = (delivered: number) => {
+        const lvl = computeValleyLevel(delivered);
+        const visibleCount = Math.min(MAX_PROSPERITY_FIREFLIES, (lvl - 1) * 13);
+        prosperityGeom.setDrawRange(0, visibleCount);
+        const mode = settingsRef.current.lighting;
+        if (mode === 'day') {
+          prosperityMat.opacity = lvl > 1 ? 0.36 : 0.0;
+        } else if (mode === 'dusk') {
+          prosperityMat.opacity = 0.88;
+        } else {
+          prosperityMat.opacity = 1.0;
+        }
+      };
+      updateProsperityDrawRange(deliveredRef.current);
+      dioramaRoot.add(prosperityPoints);
 
       // ---- 10. Animated Steam Locomotive + Tender + 2 Passenger Cars ----
       const headlampMat = new THREE.MeshStandardMaterial({
@@ -1925,10 +2330,12 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           lampMat.emissiveIntensity = 0.4;
           headlampMat.emissiveIntensity = 0.6;
           stationLight.intensity = 0.25;
+          for (const hl of haltLights) hl.intensity = 0.2;
           cabinLight.intensity = 0.25;
           headlampLight.intensity = 0.4;
           headlampConeMat.opacity = 0.04;
           fireflyMat.opacity = 0.0;
+          prosperityMat.opacity = computeValleyLevel(deliveredRef.current) > 1 ? 0.36 : 0.0;
           switchLight.intensity = 0.3;
           renderer.toneMappingExposure = 1.05;
         } else if (mode === 'dusk') {
@@ -1945,10 +2352,12 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           lampMat.emissiveIntensity = 2.0;
           headlampMat.emissiveIntensity = 2.3;
           stationLight.intensity = 2.0;
+          for (const hl of haltLights) hl.intensity = 1.65;
           cabinLight.intensity = 2.4;
           headlampLight.intensity = 3.4;
           headlampConeMat.opacity = 0.25;
           fireflyMat.opacity = 0.78;
+          prosperityMat.opacity = 0.88;
           switchLight.intensity = 0.95;
           renderer.toneMappingExposure = 1.1;
         } else {
@@ -1965,10 +2374,12 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           lampMat.emissiveIntensity = 2.55;
           headlampMat.emissiveIntensity = 2.6;
           stationLight.intensity = 3.2;
+          for (const hl of haltLights) hl.intensity = 2.6;
           cabinLight.intensity = 3.4;
           headlampLight.intensity = 5.4;
           headlampConeMat.opacity = 0.4;
           fireflyMat.opacity = 1.0;
+          prosperityMat.opacity = 1.0;
           switchLight.intensity = 1.45;
           renderer.toneMappingExposure = 1.14;
         }
@@ -1985,6 +2396,9 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         const hex = loop === 'outer' ? 0x34d399 : 0xf97316;
         switchLanternMat.color.setHex(hex);
         switchLight.color.setHex(hex);
+        if (mountedRef.current) {
+          setActiveLoop((prev) => (prev === loop ? prev : loop));
+        }
         if (playSound && !mutedRef.current) {
           sound.playSwitchClick();
         }
@@ -1995,12 +2409,18 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
 
       let whistleBurstTimer = 0;
       let whistleBurstCount = 0;
+      let doubleWhistleTimer = 0;
       const triggerWhistle = () => {
         if (!mutedRef.current) {
           sound.playTrainWhistle();
         }
         whistleBurstCount = 3;
         whistleBurstTimer = 0;
+      };
+      const triggerDoubleWhistle = () => {
+        triggerWhistle();
+        whistleBurstCount = 5;
+        doubleWhistleTimer = 0.34;
       };
 
       // Helper to pose each train unit strictly tangent on its assigned loop
@@ -2077,6 +2497,25 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           }
         }
 
+        const visibleDispatch = dispatchPeople.filter((p) => p.group.visible);
+        if (visibleDispatch.length > 0) {
+          const hitsDispatch = raycaster.intersectObjects(
+            visibleDispatch.map((p) => p.group),
+            true
+          );
+          if (hitsDispatch.length > 0) {
+            const hitObj = hitsDispatch[0].object;
+            if (hitObj.userData.interactive === 'mini-person') {
+              const dIdx = dispatchPeopleIds.indexOf(hitObj.userData.personId as string);
+              if (dIdx >= 0) {
+                dispatchPeople[dIdx].triggerReact();
+                sound.playPersonGreet(dIdx + 3);
+                return;
+              }
+            }
+          }
+        }
+
         const hitsSwitch = raycaster.intersectObject(switchHitMesh, false);
         if (hitsSwitch.length > 0) {
           applySwitch(targetLoop === 'outer' ? 'inner' : 'outer', true);
@@ -2089,8 +2528,25 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         }
       };
 
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.code !== 'Space') return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        applySwitch(targetLoop === 'outer' ? 'inner' : 'outer', true);
+      };
+
       canvas.addEventListener('pointerdown', onPointerDown);
       canvas.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('keydown', onKeyDown);
 
       const unsubscribeCat = subscribeCatHost((host) => {
         wanderingCat.group.visible = host === 'forest-train';
@@ -2105,6 +2561,28 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       let steamAccum = 0;
       let isDisposed = false;
       let stationmasterWaved = false;
+      let dwellTimer = 0;
+      let speedEase = 1.0;
+      const pendingSpawns: number[] = [];
+
+      const syncActiveStopIds = () => {
+        if (mountedRef.current) {
+          setActiveStopIds(stops.filter((s) => s.active).map((s) => s.id));
+        }
+      };
+
+      const spawnNextOrder = () => {
+        const currentActive = stops.filter((s) => s.active).length;
+        if (currentActive >= MAX_ACTIVE_ORDERS) return;
+        const preferred = stops.filter((s) => !s.active && s.cooldown <= 0.6);
+        const candidates = preferred.length > 0 ? preferred : stops.filter((s) => !s.active);
+        if (candidates.length === 0) return;
+        const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+        chosen.active = true;
+        chosen.boardingTimer = 0;
+        syncStopVisuals();
+        syncActiveStopIds();
+      };
 
       const renderFrame = () => {
         composer.render();
@@ -2127,6 +2605,26 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         for (const p of stationPeople) {
           p.update(dt, elapsed);
         }
+        for (const s of stops) {
+          if (s.cooldown > 0) s.cooldown = Math.max(0, s.cooldown - dt);
+          if (s.boardingTimer > 0) {
+            s.boardingTimer = Math.max(0, s.boardingTimer - dt);
+            if (s.boardingTimer === 0 && !s.active) {
+              s.passenger.group.visible = false;
+            }
+          }
+          if (s.passenger.group.visible) {
+            s.passenger.update(dt, elapsed);
+          }
+          if (s.beaconGroup.visible) {
+            s.beaconGroup.position.y = s.beaconBaseY + Math.sin(elapsed * 2.9 + (s.id === 'north' ? 1.8 : 0)) * 0.085;
+            s.beaconGroup.rotation.y = elapsed * 0.9;
+            const pulse = 0.88 + Math.sin(elapsed * 3.8) * 0.14;
+            s.beaconGroup.scale.setScalar(pulse);
+            s.beaconHaloMat.opacity = 0.24 + (Math.sin(elapsed * 3.8) * 0.5 + 0.5) * 0.22;
+          }
+        }
+
         const locoNearStation = locoBuilt.group.position.distanceTo(stationPos) < 2.2;
         if (locoNearStation && !stationmasterWaved) {
           stationmaster.triggerGesture();
@@ -2144,8 +2642,16 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
           Math.min(1, dt * 10)
         );
 
+        // Smooth dwell ease for station pickups
+        if (dwellTimer > 0) {
+          dwellTimer = Math.max(0, dwellTimer - dt);
+          speedEase = THREE.MathUtils.lerp(speedEase, 0.0, Math.min(1, dt * 9.5));
+        } else {
+          speedEase = THREE.MathUtils.lerp(speedEase, 1.0, Math.min(1, dt * 4.5));
+        }
+
         // Advance train smoothly along exact arc-length curves with frog switching
-        const speedWorld = settingsRef.current.trainSpeed * 3.35;
+        const speedWorld = settingsRef.current.trainSpeed * 3.35 * speedEase;
         const ds = speedWorld * dt;
         wheelAngle += ds / 0.14;
 
@@ -2160,22 +2666,78 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         }
         positionUnits(wheelAngle);
 
+        // Dispatch Mode: pickup detection & 1.8s fresh order scheduler
+        if (settingsRef.current.dispatchMode) {
+          if (dwellTimer <= 0) {
+            const locoPos = locoBuilt.group.position;
+            const locoLoop = units[0].loop;
+            for (const s of stops) {
+              if (!s.active || s.cooldown > 0 || s.loop !== locoLoop) continue;
+              if (locoPos.distanceTo(s.pickupPos) < 0.95) {
+                s.active = false;
+                s.boardingTimer = 0.72;
+                s.cooldown = 4.2;
+                s.passenger.triggerReact();
+                if (s.id === 'west') {
+                  stationmaster.triggerGesture();
+                }
+                dwellTimer = 0.78;
+                triggerDoubleWhistle();
+                const nextDelivered = deliveredRef.current + 1;
+                deliveredRef.current = nextDelivered;
+                saveDeliveredCount(nextDelivered);
+                if (mountedRef.current) {
+                  setDeliveredCount(nextDelivered);
+                }
+                if (!mutedRef.current) {
+                  sound.playPentatonicChime(nextDelivered % 8);
+                }
+                updateProsperityDrawRange(nextDelivered);
+                pendingSpawns.push(1.8);
+                syncStopVisuals();
+                syncActiveStopIds();
+                break;
+              }
+            }
+          }
+
+          for (let i = pendingSpawns.length - 1; i >= 0; i--) {
+            pendingSpawns[i] -= dt;
+            if (pendingSpawns[i] <= 0) {
+              pendingSpawns.splice(i, 1);
+              spawnNextOrder();
+            }
+          }
+        }
+
         // Gentle chugging steam puffs from smokestack
         if (speedWorld > 0.05) {
-          steamAccum += dt * (0.6 + settingsRef.current.trainSpeed * 2.1);
+          steamAccum += dt * (0.6 + settingsRef.current.trainSpeed * speedEase * 2.1);
           if (steamAccum >= 1) {
             steamAccum -= 1;
             spawnSteamPuff(0.85 + Math.min(0.35, settingsRef.current.trainSpeed * 0.15));
           }
         } else {
-          steamAccum += dt * 0.45;
+          steamAccum += dt * 0.55;
           if (steamAccum >= 1) {
             steamAccum -= 1;
-            spawnSteamPuff(0.65);
+            spawnSteamPuff(0.75);
           }
         }
 
-        // Triple whistle plume burst!
+        // Second steam whistle blast for double pickup whistle
+        if (doubleWhistleTimer > 0) {
+          doubleWhistleTimer -= dt;
+          if (doubleWhistleTimer <= 0) {
+            if (!mutedRef.current) {
+              sound.playTrainWhistle();
+            }
+            whistleBurstCount = Math.max(whistleBurstCount, 3);
+            whistleBurstTimer = 0;
+          }
+        }
+
+        // Whistle plume bursts!
         if (whistleBurstCount > 0) {
           whistleBurstTimer -= dt;
           if (whistleBurstTimer <= 0) {
@@ -2231,6 +2793,23 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         }
         posAttr.needsUpdate = true;
 
+        // Progressive twinkling golden valley prosperity fireflies
+        const pVisibleCount = prosperityGeom.drawRange.count;
+        if (pVisibleCount > 0) {
+          const pAttr = prosperityGeom.getAttribute('position') as THREE.BufferAttribute;
+          for (let i = 0; i < pVisibleCount; i++) {
+            const f = prosperityItems[i];
+            f.angle += f.speed * dt;
+            pAttr.setXYZ(
+              i,
+              Math.cos(f.angle) * f.radius,
+              f.baseY + Math.sin(elapsed * 2.1 + f.phase) * 0.22,
+              Math.sin(f.angle) * f.radius
+            );
+          }
+          pAttr.needsUpdate = true;
+        }
+
         renderFrame();
         rafId = requestAnimationFrame(animate);
       };
@@ -2262,6 +2841,11 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         if (pausedRef.current) renderFrame();
       };
 
+      applyDispatchModeFnRef.current = () => {
+        syncStopVisuals();
+        if (pausedRef.current) renderFrame();
+      };
+
       triggerActionFnRef.current = (key: string) => {
         if (key === 'whistle') {
           triggerWhistle();
@@ -2280,6 +2864,14 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         units[2].dist = (leadStart - 2.48 + outerLen) % outerLen;
         units[3].loop = 'outer';
         units[3].dist = (leadStart - 3.9 + outerLen) % outerLen;
+        dwellTimer = 0;
+        speedEase = 1.0;
+        doubleWhistleTimer = 0;
+        for (const s of stops) {
+          s.cooldown = 0;
+          s.boardingTimer = 0;
+        }
+        syncStopVisuals();
         applySwitch(settingsRef.current.trackLoop, false);
         positionUnits(0);
         renderFrame();
@@ -2315,14 +2907,20 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
         ro.disconnect();
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('keydown', onKeyDown);
         controls.dispose();
         Object.values(backdropTextures).forEach((tex) => tex.dispose());
+        extraSignTextures.forEach((tex) => tex.dispose());
+        fireflyTex.dispose();
+        prosperityTex.dispose();
+        shadowTex.dispose();
         walnutMaps.dispose();
         composer.dispose();
         sound.dispose();
         soundRef.current = null;
         applyLightingFnRef.current = null;
         applySwitchFnRef.current = null;
+        applyDispatchModeFnRef.current = null;
         triggerActionFnRef.current = null;
         resetFnRef.current = null;
         captureFnRef.current = null;
@@ -2331,9 +2929,34 @@ const ForestTrainScene = forwardRef<SceneHandle, SceneProps>(
       };
     }, []);
 
+    const valleyLevel = computeValleyLevel(deliveredCount);
+    const activeStopLabelText =
+      activeStopIds.length > 0
+        ? activeStopIds.map((id) => STOP_LABELS[id]).join(' / ')
+        : '下一班即将到达';
+
     return (
       <div ref={containerRef} className="relative h-full w-full overflow-hidden">
         <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
+        {dispatchMode && (
+          <div className="pointer-events-none absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/55 px-3.5 py-1.5 text-xs tracking-wide text-amber-50/95 shadow-lg backdrop-blur-md">
+            <span className="whitespace-nowrap">
+              铁道调度 · 已送达 {deliveredCount} 位 · 山谷 Lv.{valleyLevel} · 候车：{activeStopLabelText}（空格扳道岔）
+            </span>
+            <button
+              type="button"
+              onClick={() => applySwitchFnRef.current?.(activeLoop === 'outer' ? 'inner' : 'outer', true)}
+              className={`pointer-events-auto cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                activeLoop === 'outer'
+                  ? 'border-emerald-300/40 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/35'
+                  : 'border-sky-300/40 bg-sky-500/20 text-sky-100 hover:bg-sky-500/35'
+              }`}
+              title="切换道岔（空格键）"
+            >
+              道岔：{activeLoop === 'outer' ? '外环' : '内环'}
+            </button>
+          </div>
+        )}
         {catToast && (
           <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-amber-200/20 bg-black/60 px-3.5 py-1.5 text-xs tracking-wide text-amber-100/95 shadow-lg backdrop-blur-md">
             {catToast}

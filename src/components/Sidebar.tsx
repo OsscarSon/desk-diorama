@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   ChevronDown,
   ChevronRight,
   Compass,
   EyeOff,
+  Gamepad2,
   LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
@@ -55,17 +57,29 @@ export function Sidebar({
     [activeSceneId]
   );
 
-  // Track collapsed branch groups (default: all expanded for instant discovery)
+  const featuredScenes = useMemo(() => SCENES.filter((s) => s.featured), []);
+  const archiveScenes = useMemo(() => SCENES.filter((s) => !s.featured), []);
+  const isActiveArchive = useMemo(
+    () => archiveScenes.some((s) => s.id === activeSceneId),
+    [archiveScenes, activeSceneId]
+  );
+
+  // Archive drawer defaults collapsed when an arcade scene is active so nav stays super clean!
+  const [archiveOpen, setArchiveOpen] = useState<boolean>(isActiveArchive);
+  // Track collapsed branch groups inside the archive drawer
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
-  // Auto-expand the branch containing the newly selected scene
+  // Auto-expand the archive & branch containing the newly selected archive scene
   useEffect(() => {
+    if (isActiveArchive) {
+      setArchiveOpen(true);
+    }
     if (!activeGroupId) return;
     setCollapsedGroups((prev) => {
       if (!prev[activeGroupId]) return prev;
       return { ...prev, [activeGroupId]: false };
     });
-  }, [activeGroupId]);
+  }, [activeGroupId, isActiveArchive]);
 
   const toggleGroup = (groupId: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
@@ -159,126 +173,219 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* Grouped branch tree navigation */}
+        {/* Two-tier playable-first navigation */}
         <nav
           className={`flex-1 overflow-y-auto px-2.5 py-2.5 ${
             isLight ? 'diorama-scroll-light' : 'diorama-scroll'
           }`}
         >
           <div className="space-y-3.5">
-            {SCENE_CATEGORIES.map((category) => {
-              const catScenes = SCENES.filter((s) => s.category === category.id);
-              const groups: BranchGroup[] = [];
-              const seen = new Map<string, BranchGroup>();
-              for (const s of catScenes) {
-                let g = seen.get(s.groupId);
-                if (!g) {
-                  g = { groupId: s.groupId, groupLabel: s.groupLabel, items: [] };
-                  seen.set(s.groupId, g);
-                  groups.push(g);
-                }
-                g.items.push(s);
-              }
+            {/* Tier 1: Core Replayable Arcade */}
+            <section>
+              <div
+                className={`mb-1.5 flex items-center gap-1.5 px-2 text-[10.5px] font-semibold tracking-wider ${
+                  isLight ? 'text-amber-700' : 'text-amber-300/90'
+                }`}
+              >
+                <Gamepad2 className="h-3 w-3 shrink-0" />
+                <span>核心游乐场 · 可反复玩</span>
+              </div>
 
-              return (
-                <section key={category.id}>
-                  <div
-                    className={`mb-1 px-2 text-[10.5px] font-semibold tracking-wider ${
-                      isLight ? 'text-stone-500' : 'text-zinc-400/90'
-                    }`}
-                  >
-                    {category.label}
-                  </div>
+              <ul className="space-y-1">
+                {featuredScenes.map((scene) => {
+                  const isActive = scene.id === activeSceneId;
+                  const itemClass = isActive
+                    ? isLight
+                      ? 'bg-stone-900 text-stone-50 shadow-sm'
+                      : 'bg-gradient-to-r from-amber-400/22 to-white/10 text-white shadow-sm ring-1 ring-amber-300/35'
+                    : isLight
+                      ? 'bg-stone-900/4 text-stone-800 hover:bg-stone-900/9'
+                      : 'bg-white/4 text-zinc-100 hover:bg-white/10';
 
-                  <div className="space-y-1">
-                    {groups.map((group) => {
-                      const isCollapsed = Boolean(collapsedGroups[group.groupId]);
-                      const hasActive = group.items.some((s) => s.id === activeSceneId);
+                  const badgeClass = isActive
+                    ? isLight
+                      ? 'bg-amber-300/25 text-amber-100'
+                      : 'bg-amber-300/20 text-amber-200 ring-1 ring-amber-300/30'
+                    : isLight
+                      ? 'bg-stone-900/10 text-stone-600'
+                      : 'bg-white/10 text-zinc-300';
 
-                      return (
-                        <div key={group.groupId}>
-                          <button
-                            type="button"
-                            onClick={() => toggleGroup(group.groupId)}
-                            className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] font-medium transition ${
-                              hasActive
+                  return (
+                    <li key={scene.id}>
+                      <button
+                        type="button"
+                        onClick={() => handleSceneClick(scene)}
+                        className={`group flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12px] transition ${itemClass}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Sparkles
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isActive
                                 ? isLight
-                                  ? 'text-stone-900'
-                                  : 'text-zinc-100'
+                                  ? 'text-amber-200'
+                                  : 'text-amber-300'
                                 : isLight
-                                  ? 'text-stone-600 hover:bg-stone-900/6 hover:text-stone-900'
-                                  : 'text-zinc-400 hover:bg-white/6 hover:text-zinc-200'
+                                  ? 'text-amber-600/80'
+                                  : 'text-amber-300/75'
                             }`}
+                          />
+                          <span className="truncate font-medium">{scene.name}</span>
+                        </span>
+                        {scene.badge && (
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none ${badgeClass}`}
                           >
-                            <span className="flex min-w-0 items-center gap-1">
-                              {isCollapsed ? (
-                                <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
-                              )}
-                              <span className="truncate">{group.groupLabel}</span>
-                            </span>
-                            <span className="font-mono text-[10px] opacity-50">
-                              {group.items.length}
-                            </span>
-                          </button>
+                            {scene.badge}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
 
-                          {!isCollapsed && (
-                            <ul
-                              className={`mt-0.5 ml-3 space-y-0.5 border-l pl-2 ${
-                                isLight ? 'border-stone-900/12' : 'border-white/10'
-                              }`}
-                            >
-                              {group.items.map((scene) => {
-                                const isActive = scene.id === activeSceneId;
-                                const isReady = scene.status === 'ready';
+            {/* Tier 2: Collapsible Archive Gallery */}
+            <section className={`border-t pt-2.5 ${dividerClass}`}>
+              <button
+                type="button"
+                onClick={() => setArchiveOpen((v) => !v)}
+                className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide transition ${
+                  isLight
+                    ? 'text-stone-600 hover:bg-stone-900/6 hover:text-stone-900'
+                    : 'text-zinc-400 hover:bg-white/6 hover:text-zinc-200'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {archiveOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                  )}
+                  <Archive className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="truncate">微缩展馆收藏 · {archiveScenes.length} 景</span>
+                </span>
+              </button>
 
-                                const itemClass = isActive
-                                  ? isLight
-                                    ? 'bg-stone-900 text-stone-50 shadow-sm'
-                                    : 'bg-white/14 text-white shadow-sm ring-1 ring-white/15'
-                                  : isReady
-                                    ? isLight
-                                      ? 'text-stone-800 hover:bg-stone-900/8'
-                                      : 'text-zinc-200 hover:bg-white/8'
-                                    : isLight
-                                      ? 'text-stone-400 hover:bg-stone-900/5'
-                                      : 'text-zinc-500 hover:bg-white/5';
+              {archiveOpen && (
+                <div className="mt-2 space-y-3">
+                  {SCENE_CATEGORIES.map((category) => {
+                    const catScenes = archiveScenes.filter((s) => s.category === category.id);
+                    if (catScenes.length === 0) return null;
+                    const groups: BranchGroup[] = [];
+                    const seen = new Map<string, BranchGroup>();
+                    for (const s of catScenes) {
+                      let g = seen.get(s.groupId);
+                      if (!g) {
+                        g = { groupId: s.groupId, groupLabel: s.groupLabel, items: [] };
+                        seen.set(s.groupId, g);
+                        groups.push(g);
+                      }
+                      g.items.push(s);
+                    }
 
-                                return (
-                                  <li key={scene.id}>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSceneClick(scene)}
-                                      className={`group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition ${itemClass}`}
-                                    >
-                                      <Sparkles
-                                        className={`h-3 w-3 shrink-0 ${
-                                          isActive
-                                            ? isLight
-                                              ? 'text-amber-200'
-                                              : 'text-sky-300'
-                                            : isLight
-                                              ? 'text-stone-500'
-                                              : 'text-sky-400/75'
-                                        }`}
-                                      />
-                                      <span className="truncate font-medium">
-                                        {scene.name}
-                                      </span>
-                                    </button>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
+                    return (
+                      <div key={category.id}>
+                        <div
+                          className={`mb-1 px-2 text-[10px] font-semibold tracking-wider ${
+                            isLight ? 'text-stone-500' : 'text-zinc-500'
+                          }`}
+                        >
+                          {category.label}
                         </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              );
-            })}
+
+                        <div className="space-y-1">
+                          {groups.map((group) => {
+                            const isCollapsed = Boolean(collapsedGroups[group.groupId]);
+                            const hasActive = group.items.some((s) => s.id === activeSceneId);
+
+                            return (
+                              <div key={group.groupId}>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleGroup(group.groupId)}
+                                  className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left text-[11px] font-medium transition ${
+                                    hasActive
+                                      ? isLight
+                                        ? 'text-stone-900'
+                                        : 'text-zinc-100'
+                                      : isLight
+                                        ? 'text-stone-600 hover:bg-stone-900/6 hover:text-stone-900'
+                                        : 'text-zinc-400 hover:bg-white/6 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-1">
+                                    {isCollapsed ? (
+                                      <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
+                                    ) : (
+                                      <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                                    )}
+                                    <span className="truncate">{group.groupLabel}</span>
+                                  </span>
+                                  <span className="font-mono text-[10px] opacity-50">
+                                    {group.items.length}
+                                  </span>
+                                </button>
+
+                                {!isCollapsed && (
+                                  <ul
+                                    className={`mt-0.5 ml-3 space-y-0.5 border-l pl-2 ${
+                                      isLight ? 'border-stone-900/12' : 'border-white/10'
+                                    }`}
+                                  >
+                                    {group.items.map((scene) => {
+                                      const isActive = scene.id === activeSceneId;
+                                      const isReady = scene.status === 'ready';
+
+                                      const itemClass = isActive
+                                        ? isLight
+                                          ? 'bg-stone-900 text-stone-50 shadow-sm'
+                                          : 'bg-white/14 text-white shadow-sm ring-1 ring-white/15'
+                                        : isReady
+                                          ? isLight
+                                            ? 'text-stone-800 hover:bg-stone-900/8'
+                                            : 'text-zinc-200 hover:bg-white/8'
+                                          : isLight
+                                            ? 'text-stone-400 hover:bg-stone-900/5'
+                                            : 'text-zinc-500 hover:bg-white/5';
+
+                                      return (
+                                        <li key={scene.id}>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSceneClick(scene)}
+                                            className={`group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition ${itemClass}`}
+                                          >
+                                            <Sparkles
+                                              className={`h-3 w-3 shrink-0 ${
+                                                isActive
+                                                  ? isLight
+                                                    ? 'text-amber-200'
+                                                    : 'text-sky-300'
+                                                  : isLight
+                                                    ? 'text-stone-500'
+                                                    : 'text-sky-400/75'
+                                              }`}
+                                            />
+                                            <span className="truncate font-medium">
+                                              {scene.name}
+                                            </span>
+                                          </button>
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
         </nav>
 

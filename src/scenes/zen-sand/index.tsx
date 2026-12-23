@@ -18,6 +18,7 @@ type SurfaceMode = 'sand' | 'water';
 type RakeProngs = '1' | '3' | '5';
 type ToolMode = 'rake' | 'move-stone';
 type SeasonMode = 'none' | 'sakura' | 'snow';
+type GuidePattern = 'none' | 'rings' | 'waves' | 'yinyang';
 
 interface RakeStrokeSegment {
   x0: number;
@@ -205,6 +206,229 @@ function parseToolMode(v: unknown): ToolMode {
 function parseSeason(v: unknown): SeasonMode {
   if (v === 'none' || v === 'sakura' || v === 'snow') return v;
   return 'sakura';
+}
+
+function parseGuidePattern(v: unknown): GuidePattern {
+  if (v === 'rings' || v === 'waves' || v === 'yinyang' || v === 'none') {
+    return v;
+  }
+  return 'none';
+}
+
+/**
+ * Generates a delicate 512x512 translucent warm-gold dashed guide texture
+ * mapped precisely to the 3D tray dimensions (TRAY_W x TRAY_D).
+ */
+function createGuidePatternTexture(
+  pattern: Exclude<GuidePattern, 'none'>,
+  obstacles: ReadonlyArray<Obstacle>
+): THREE.CanvasTexture {
+  const SIZE = 512;
+  const c = document.createElement('canvas');
+  c.width = SIZE;
+  c.height = SIZE;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, SIZE, SIZE);
+
+  const cxOf = (wx: number) => ((wx + HALF_W) / TRAY_W) * SIZE;
+  const cyOf = (wz: number) => ((wz + HALF_D) / TRAY_D) * SIZE;
+  const rxOf = (wr: number) => (wr / TRAY_W) * SIZE;
+  const ryOf = (wr: number) => (wr / TRAY_D) * SIZE;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(244, 206, 120, 0.96)';
+  ctx.fillStyle = 'rgba(244, 206, 120, 0.9)';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(255, 212, 124, 0.55)';
+  ctx.shadowBlur = 5;
+
+  if (pattern === 'rings') {
+    // 2 straight outer border rake lanes
+    ctx.lineWidth = 2.0;
+    ctx.setLineDash([10, 9]);
+    for (const inset of [0.38, 0.72]) {
+      const x0 = cxOf(-HALF_W + inset);
+      const y0 = cyOf(-HALF_D + inset);
+      const w = rxOf(TRAY_W - inset * 2);
+      const h = ryOf(TRAY_D - inset * 2);
+      ctx.beginPath();
+      ctx.roundRect(x0, y0, w, h, 14);
+      ctx.stroke();
+    }
+
+    // Concentric Zen circles wrapping around each stone cluster & lantern
+    const leftCluster = {
+      x: (obstacles[0].x + obstacles[1].x + obstacles[2].x) / 3,
+      z: (obstacles[0].z + obstacles[1].z + obstacles[2].z) / 3,
+      radii: [1.45, 1.9, 2.35],
+    };
+    const rightCluster = {
+      x: (obstacles[3].x + obstacles[4].x) / 2,
+      z: (obstacles[3].z + obstacles[4].z) / 2,
+      radii: [1.14, 1.56, 1.98],
+    };
+    const lanternCluster = {
+      x: obstacles[5].x,
+      z: obstacles[5].z,
+      radii: [1.08, 1.5, 1.92],
+    };
+
+    const clusters = [leftCluster, rightCluster, lanternCluster];
+    for (const cl of clusters) {
+      const cx = cxOf(cl.x);
+      const cy = cyOf(cl.z);
+      cl.radii.forEach((rad, idx) => {
+        ctx.lineWidth = idx === 0 ? 2.8 : 2.1;
+        ctx.setLineDash(idx % 2 === 0 ? [9, 8] : [5, 8]);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rxOf(rad), ryOf(rad), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+    }
+
+    // Subtle soft cutouts inside stone footprints so lines hug rather than cross rocks
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.shadowBlur = 0;
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(0,0,0,1)';
+    for (const obs of obstacles) {
+      ctx.save();
+      ctx.translate(cxOf(obs.x), cyOf(obs.z));
+      ctx.rotate(obs.angle);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rxOf(obs.rx * 1.05), ryOf(obs.rz * 1.05), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  } else if (pattern === 'waves') {
+    // Subtle inset frame border
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([8, 10]);
+    ctx.strokeRect(cxOf(-HALF_W + 0.34), cyOf(-HALF_D + 0.34), rxOf(TRAY_W - 0.68), ryOf(TRAY_D - 0.68));
+
+    // Rhythmic parallel horizontal sine waves flowing gracefully across tray
+    const rows = 9;
+    const steps = 96;
+    for (let r = 0; r < rows; r++) {
+      const zBase = -HALF_D + 0.72 + (r / (rows - 1)) * (TRAY_D - 1.44);
+      const amp = 0.28 + Math.sin(r * 0.7) * 0.06;
+      const phase = r * 0.42;
+      ctx.lineWidth = r % 2 === 0 ? 2.6 : 1.9;
+      ctx.setLineDash(r % 2 === 0 ? [12, 8] : [6, 9]);
+      ctx.lineDashOffset = r * 6;
+      ctx.beginPath();
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const wx = -HALF_W + 0.48 + t * (TRAY_W - 0.96);
+        const wz =
+          zBase +
+          Math.sin(wx * 0.78 + phase) * amp +
+          Math.sin(wx * 1.56 + phase * 0.5) * 0.045;
+        const px = cxOf(wx);
+        const py = cyOf(wz);
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+  } else {
+    // Balanced sweeping S-curve twin-spiral Yin-Yang contours (world-space circular)
+    const R = 3.0;
+    const halfR = R * 0.5;
+    const ox = cxOf(0);
+    const oy = cyOf(0);
+
+    // Subtle flanking horizontal rake lines guiding toward the center circle
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([7, 10]);
+    for (const zLine of [-2.4, -1.2, 0, 1.2, 2.4]) {
+      ctx.beginPath();
+      ctx.moveTo(cxOf(-HALF_W + 0.35), cyOf(zLine));
+      ctx.lineTo(cxOf(-Math.sqrt(Math.max(0, (R + 0.45) ** 2 - zLine ** 2)) - 0.2), cyOf(zLine));
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(cxOf(Math.sqrt(Math.max(0, (R + 0.45) ** 2 - zLine ** 2)) + 0.2), cyOf(zLine));
+      ctx.lineTo(cxOf(HALF_W - 0.35), cyOf(zLine));
+      ctx.stroke();
+    }
+
+    // Outer double halo rings
+    ctx.lineWidth = 2.8;
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.ellipse(ox, oy, rxOf(R), ryOf(R), 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.7;
+    ctx.setLineDash([6, 9]);
+    ctx.beginPath();
+    ctx.ellipse(ox, oy, rxOf(R + 0.36), ryOf(R + 0.36), 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Sweeping central S-curve formed by two tangent semicircles in world space
+    ctx.lineWidth = 2.9;
+    ctx.setLineDash([11, 7]);
+    ctx.beginPath();
+    const sSteps = 48;
+    for (let i = 0; i <= sSteps; i++) {
+      const a = -Math.PI * 0.5 + (i / sSteps) * Math.PI;
+      const wx = Math.cos(a) * halfR;
+      const wz = -halfR + Math.sin(a) * halfR;
+      if (i === 0) ctx.moveTo(cxOf(wx), cyOf(wz));
+      else ctx.lineTo(cxOf(wx), cyOf(wz));
+    }
+    for (let i = 0; i <= sSteps; i++) {
+      const a = -Math.PI * 0.5 - (i / sSteps) * Math.PI;
+      const wx = Math.cos(a) * halfR;
+      const wz = halfR + Math.sin(a) * halfR;
+      ctx.lineTo(cxOf(wx), cyOf(wz));
+    }
+    ctx.stroke();
+
+    // Twin delicate inner spirals + eye rings
+    const drawSpiralEye = (centerZ: number, dir: 1 | -1) => {
+      ctx.lineWidth = 2.1;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      const turns = 1.65;
+      const spSteps = 64;
+      for (let i = 0; i <= spSteps; i++) {
+        const t = i / spSteps;
+        const a = t * turns * Math.PI * 2 * dir + (dir > 0 ? 0 : Math.PI);
+        const rad = 0.24 + t * 0.88;
+        const wx = Math.cos(a) * rad;
+        const wz = centerZ + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(cxOf(wx), cyOf(wz));
+        else ctx.lineTo(cxOf(wx), cyOf(wz));
+      }
+      ctx.stroke();
+
+      // Inner small eye ring & dot
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.ellipse(cxOf(0), cyOf(centerZ), rxOf(0.36), ryOf(0.36), 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.ellipse(cxOf(0), cyOf(centerZ), rxOf(0.09), ryOf(0.09), 0, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    drawSpiralEye(-halfR, 1);
+    drawSpiralEye(halfR, -1);
+  }
+
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function packHeightToTexture(
@@ -1014,6 +1238,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       sunAngle: number;
       toolMode: ToolMode;
       season: SeasonMode;
+      guidePattern: GuidePattern;
     }>({
       paused,
       muted,
@@ -1022,6 +1247,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       sunAngle: parseSunAngle(values.sunAngle),
       toolMode: parseToolMode(values.toolMode),
       season: parseSeason(values.season),
+      guidePattern: parseGuidePattern(values.guidePattern),
     });
 
     const apiRef = useRef<{
@@ -1045,6 +1271,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       stateRef.current.sunAngle = parseSunAngle(values.sunAngle);
       stateRef.current.toolMode = parseToolMode(values.toolMode);
       stateRef.current.season = parseSeason(values.season);
+      stateRef.current.guidePattern = parseGuidePattern(values.guidePattern);
       apiRef.current?.syncParams();
     }, [
       values.surfaceMode,
@@ -1052,6 +1279,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       values.sunAngle,
       values.toolMode,
       values.season,
+      values.guidePattern,
     ]);
 
     useEffect(() => {
@@ -1324,6 +1552,52 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
       surfaceMesh.rotation.x = -Math.PI / 2;
       surfaceMesh.position.y = SAND_BASE_Y;
       trayGroup.add(surfaceMesh);
+
+      // Meditative translucent warm-gold tracing guide plane (non-interactive, rakes right through)
+      const guidePlaneGeom = new THREE.PlaneGeometry(TRAY_W, TRAY_D);
+      const guidePlaneMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      });
+      const guidePlane = new THREE.Mesh(guidePlaneGeom, guidePlaneMat);
+      guidePlane.rotation.x = -Math.PI / 2;
+      // Float just above sand ridges (SAND_BASE_Y + max ridge ~0.113) while staying far below stones & lantern
+      guidePlane.position.y = SAND_BASE_Y + 0.12;
+      guidePlane.visible = false;
+      guidePlane.raycast = () => {};
+      guidePlane.renderOrder = 2;
+      trayGroup.add(guidePlane);
+
+      let activeGuideTex: THREE.CanvasTexture | null = null;
+      let renderedGuidePattern: GuidePattern = 'none';
+      const rebuildGuideTexture = (force = false) => {
+        const pattern = stateRef.current.guidePattern;
+        const isWater = stateRef.current.surfaceMode === 'water';
+        if (pattern === 'none' || isWater) {
+          guidePlane.visible = false;
+          if (pattern === 'none' && activeGuideTex) {
+            guidePlaneMat.map = null;
+            guidePlaneMat.needsUpdate = true;
+            activeGuideTex.dispose();
+            activeGuideTex = null;
+            renderedGuidePattern = 'none';
+          }
+          return;
+        }
+        if (force || renderedGuidePattern !== pattern || !activeGuideTex) {
+          const nextTex = createGuidePatternTexture(pattern, obstacles);
+          if (activeGuideTex) {
+            activeGuideTex.dispose();
+          }
+          activeGuideTex = nextTex;
+          guidePlaneMat.map = nextTex;
+          guidePlaneMat.needsUpdate = true;
+          renderedGuidePattern = pattern;
+        }
+        guidePlane.visible = true;
+      };
+      rebuildGuideTexture(false);
 
       // Invisible flat raycast plane for silky pointer interaction
       const hitPlane = new THREE.Mesh(
@@ -2352,6 +2626,9 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         sandDirty = true;
         updateMoveRing(hoveredProp);
         updateCursorStyle();
+        if (stateRef.current.guidePattern === 'rings') {
+          rebuildGuideTexture(true);
+        }
         sound.playStoneTap();
         if (stateRef.current.paused) {
           prop.curYOffset = 0;
@@ -2803,6 +3080,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
 
         const mode = stateRef.current.surfaceMode;
         surfaceUniforms.uIsWater.value = mode === 'water' ? 1.0 : 0.0;
+        rebuildGuideTexture(false);
         updateRakeCursorShape();
         applySeasonVisibility();
         updateSeasonMatrices(0, elapsed, false);
@@ -2966,6 +3244,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
           applySeasonVisibility();
           updateSeasonMatrices(0, elapsed, false);
           updateRakeCursorShape();
+          rebuildGuideTexture(stateRef.current.guidePattern === 'rings');
           const isWater = stateRef.current.surfaceMode === 'water';
           surfaceUniforms.uIsWater.value = isWater ? 1.0 : 0.0;
           packHeightToTexture(
@@ -3005,6 +3284,7 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         syncLanternUniformPos();
         buildObstacleMasks(aoMask, solidMask, obstacles, -1);
         fillZenDefaultPattern(sandHeight, obstacles);
+        rebuildGuideTexture(stateRef.current.guidePattern === 'rings');
 
         waveCurr.fill(0);
         wavePrev.fill(0);
@@ -3104,6 +3384,11 @@ export const ZenSandScene = forwardRef<SceneHandle, SceneProps>(
         controls.dispose();
         sound.dispose();
         apiRef.current = null;
+        if (activeGuideTex) {
+          activeGuideTex.dispose();
+          activeGuideTex = null;
+        }
+        guidePlaneMat.map = null;
         walnutMaps.dispose();
         quartzMaps.dispose();
         disposeThreeScene(scene, renderer);

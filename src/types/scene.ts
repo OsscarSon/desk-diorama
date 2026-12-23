@@ -85,6 +85,8 @@ export interface SceneEntry {
   groupLabel: string;
   status: 'ready' | 'planned';
   hasAudio: boolean;
+  featured?: boolean;
+  badge?: string;
   description: string;
   interactionNote: string;
   techNote: string;

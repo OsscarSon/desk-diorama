@@ -18,7 +18,7 @@ import {
   subscribeCatHost,
 } from '../../utils/wanderingCat';
 
-type TileType = 'forest' | 'stream' | 'cottage' | 'terrace';
+type TileType = 'forest' | 'stream' | 'cottage' | 'terrace' | 'windmill' | 'firefly';
 type TileSelection = 'auto' | TileType;
 type ThemeId = 'autumn' | 'coastal' | 'tropical';
 
@@ -38,7 +38,14 @@ const AXIAL_DIRS: ReadonlyArray<readonly [number, number]> = [
   [0, 1],
 ];
 
-const AUTO_CYCLE: readonly TileType[] = ['cottage', 'forest', 'terrace', 'stream'];
+const AUTO_CYCLE: readonly TileType[] = [
+  'cottage',
+  'forest',
+  'terrace',
+  'stream',
+  'windmill',
+  'firefly',
+];
 const STORAGE_KEY = 'desk-diorama:hex-island-v1';
 
 interface SavedHexIsland {
@@ -51,7 +58,9 @@ function isValidTileType(value: unknown): value is TileType {
     value === 'forest' ||
     value === 'stream' ||
     value === 'cottage' ||
-    value === 'terrace'
+    value === 'terrace' ||
+    value === 'windmill' ||
+    value === 'firefly'
   );
 }
 
@@ -334,11 +343,20 @@ function parseTileType(v: unknown): TileSelection {
     v === 'stream' ||
     v === 'cottage' ||
     v === 'terrace' ||
+    v === 'windmill' ||
+    v === 'firefly' ||
     v === 'auto'
   ) {
     return v;
   }
   return 'auto';
+}
+
+function parseBpm(v: unknown): number {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return Math.max(70, Math.min(140, v));
+  }
+  return 104;
 }
 
 function disposeGroupContents(group: THREE.Group): void {
@@ -372,9 +390,19 @@ interface SmokePuff {
   phase: number;
 }
 
+interface FireflyOrb {
+  mesh: THREE.Mesh;
+  radius: number;
+  baseY: number;
+  speed: number;
+  phase: number;
+}
+
 interface BuiltTile {
   group: THREE.Group;
   smokePuffs: SmokePuff[];
+  rotors?: THREE.Object3D[];
+  fireflies?: FireflyOrb[];
 }
 
 function makeHexTopBase(
@@ -1006,6 +1034,320 @@ function buildTerraceTile(
   return { group, smokePuffs: [] };
 }
 
+function buildWindmillTile(
+  palette: ThemePalette,
+  seed: number
+): BuiltTile {
+  const group = new THREE.Group();
+  const rand = seededRand(seed);
+
+  group.add(makeHexTopBase(palette, palette.grass));
+
+  // Stone courtyard foundation pad
+  const pad = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.5, 0.56, 0.055, 8),
+    new THREE.MeshStandardMaterial({ color: palette.stone, roughness: 0.9 })
+  );
+  pad.position.y = TILE_TOP_Y + 0.025;
+  pad.receiveShadow = true;
+  group.add(pad);
+
+  const towerGroup = new THREE.Group();
+  towerGroup.position.set(0, TILE_TOP_Y + 0.04, 0);
+  towerGroup.rotation.y = (rand() - 0.5) * 0.85;
+  group.add(towerGroup);
+
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: palette.wall,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: palette.stoneDark,
+    roughness: 0.9,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: palette.roof,
+    roughness: palette.id === 'coastal' ? 0.55 : 0.78,
+    metalness: 0.04,
+  });
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: palette.wood,
+    roughness: 0.82,
+  });
+  const sailMat = new THREE.MeshStandardMaterial({
+    color: '#faf3e3',
+    roughness: 0.76,
+    side: THREE.DoubleSide,
+  });
+
+  // Tapered cream/stone windmill tower
+  const plinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.285, 0.315, 0.16, 8),
+    plinthMat
+  );
+  plinth.position.y = 0.08;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  towerGroup.add(plinth);
+
+  const tower = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.185, 0.275, 0.72, 8),
+    wallMat
+  );
+  tower.position.y = 0.5;
+  tower.castShadow = true;
+  tower.receiveShadow = true;
+  towerGroup.add(tower);
+
+  // Subtle wooden balcony collar ring
+  const collar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.215, 0.21, 0.045, 8),
+    woodMat
+  );
+  collar.position.y = 0.84;
+  towerGroup.add(collar);
+
+  // Conical pitched cap
+  const cap = new THREE.Mesh(
+    new THREE.ConeGeometry(0.245, 0.29, 8),
+    roofMat
+  );
+  cap.position.y = 1.0;
+  cap.castShadow = true;
+  cap.receiveShadow = true;
+  towerGroup.add(cap);
+
+  // Tiny door & glowing window
+  const door = new THREE.Mesh(
+    new THREE.BoxGeometry(0.11, 0.2, 0.02),
+    woodMat
+  );
+  door.position.set(0, 0.12, 0.275);
+  towerGroup.add(door);
+
+  const win = new THREE.Mesh(
+    new THREE.BoxGeometry(0.085, 0.095, 0.02),
+    new THREE.MeshBasicMaterial({ color: palette.windowGlow })
+  );
+  win.position.set(0, 0.48, 0.22);
+  towerGroup.add(win);
+
+  // Front hub & rotating 4-blade wooden/sailcloth rotor
+  const hubAxle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.036, 0.13, 8),
+    woodMat
+  );
+  hubAxle.rotation.x = Math.PI * 0.5;
+  hubAxle.position.set(0, 0.76, 0.21);
+  towerGroup.add(hubAxle);
+
+  const rotor = new THREE.Group();
+  rotor.userData.rotor = true;
+  rotor.position.set(0, 0.76, 0.275);
+  towerGroup.add(rotor);
+
+  const hubCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.048, 0.055, 0.045, 8),
+    roofMat
+  );
+  hubCap.rotation.x = Math.PI * 0.5;
+  rotor.add(hubCap);
+
+  for (let i = 0; i < 4; i++) {
+    const bladeWrap = new THREE.Group();
+    bladeWrap.rotation.z = (i * Math.PI) / 2 + 0.3;
+
+    const spar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.032, 0.58, 0.022),
+      woodMat
+    );
+    spar.position.y = 0.29;
+    spar.castShadow = true;
+    bladeWrap.add(spar);
+
+    const sail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.145, 0.44, 0.01),
+      sailMat
+    );
+    sail.position.set(0.078, 0.33, 0.008);
+    sail.rotation.y = 0.18;
+    sail.castShadow = true;
+    bladeWrap.add(sail);
+
+    rotor.add(bladeWrap);
+  }
+
+  // Tiny wheat/hay accent bush beside the tower
+  const hayMat = new THREE.MeshStandardMaterial({
+    color: palette.terraceTops[0],
+    roughness: 0.92,
+  });
+  for (let i = 0; i < 2; i++) {
+    const tuft = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.095 + i * 0.02, 0),
+      hayMat
+    );
+    tuft.scale.set(1.2, 0.78, 1.0);
+    tuft.position.set(-0.38 + i * 0.74, TILE_TOP_Y + 0.08, 0.2 - i * 0.38);
+    tuft.castShadow = true;
+    group.add(tuft);
+  }
+
+  return { group, smokePuffs: [], rotors: [rotor] };
+}
+
+function buildFireflyTile(
+  palette: ThemePalette,
+  seed: number
+): BuiltTile {
+  const group = new THREE.Group();
+  const rand = seededRand(seed);
+
+  group.add(makeHexTopBase(palette, palette.grassAlt));
+
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: palette.stone,
+    roughness: 0.88,
+    metalness: 0.03,
+  });
+  const stoneDarkMat = new THREE.MeshStandardMaterial({
+    color: palette.stoneDark,
+    roughness: 0.92,
+  });
+  const mossMat = new THREE.MeshStandardMaterial({
+    color: palette.treePalette[palette.treePalette.length - 1],
+    roughness: 0.94,
+  });
+
+  // Mossy stepping dais
+  const dais = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.52, 0.06, 6),
+    stoneDarkMat
+  );
+  dais.position.y = TILE_TOP_Y + 0.025;
+  dais.receiveShadow = true;
+  group.add(dais);
+
+  // Stone lantern shrine pedestal & column
+  const pedestal = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.27, 0.14, 6),
+    stoneMat
+  );
+  pedestal.position.y = TILE_TOP_Y + 0.12;
+  pedestal.castShadow = true;
+  pedestal.receiveShadow = true;
+  group.add(pedestal);
+
+  const column = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.14, 0.24, 6),
+    stoneMat
+  );
+  column.position.y = TILE_TOP_Y + 0.29;
+  column.castShadow = true;
+  group.add(column);
+
+  // Middle platform
+  const midPlate = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.26, 0.2, 0.06, 6),
+    stoneMat
+  );
+  midPlate.position.y = TILE_TOP_Y + 0.43;
+  midPlate.castShadow = true;
+  group.add(midPlate);
+
+  // 4 corner shrine pillars framing glowing amber core
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const pillar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.2, 0.04),
+      stoneMat
+    );
+    pillar.position.set(Math.cos(a) * 0.145, TILE_TOP_Y + 0.55, Math.sin(a) * 0.145);
+    pillar.castShadow = true;
+    group.add(pillar);
+  }
+
+  // Warm glowing amber core (toneMapped: false)
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: '#ffcf6b',
+    toneMapped: false,
+  });
+  const core = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.095, 0.095, 0.16, 6),
+    coreMat
+  );
+  core.position.y = TILE_TOP_Y + 0.55;
+  group.add(core);
+
+  // Broad pagoda roof with moss tuft
+  const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(0.36, 0.19, 6),
+    stoneMat
+  );
+  roof.position.y = TILE_TOP_Y + 0.72;
+  roof.castShadow = true;
+  roof.receiveShadow = true;
+  group.add(roof);
+
+  const finial = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 8, 6),
+    stoneDarkMat
+  );
+  finial.position.y = TILE_TOP_Y + 0.84;
+  group.add(finial);
+
+  const mossCap = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.11, 0),
+    mossMat
+  );
+  mossCap.scale.set(1.3, 0.38, 1.0);
+  mossCap.position.set(-0.14, TILE_TOP_Y + 0.71, 0.1);
+  group.add(mossCap);
+
+  // Lush mossy shrubs around shrine base
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + 0.4 + rand() * 0.35;
+    const shrub = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.09 + rand() * 0.04, 0),
+      mossMat
+    );
+    shrub.scale.set(1.15, 0.75, 1.1);
+    shrub.position.set(
+      Math.cos(a) * 0.48,
+      TILE_TOP_Y + 0.06,
+      Math.sin(a) * 0.48
+    );
+    shrub.castShadow = true;
+    group.add(shrub);
+  }
+
+  // 4 tiny orbiting glowing golden firefly orbs
+  const fireflyMat = new THREE.MeshBasicMaterial({
+    color: '#ffe88a',
+    toneMapped: false,
+  });
+  const fireflyGeom = new THREE.SphereGeometry(0.036, 7, 6);
+  const fireflies: FireflyOrb[] = [];
+  for (let i = 0; i < 4; i++) {
+    const orb = new THREE.Mesh(fireflyGeom, fireflyMat);
+    const radius = 0.36 + (i % 2) * 0.16;
+    const baseY = TILE_TOP_Y + 0.42 + (i % 3) * 0.16;
+    const phase = (i / 4) * Math.PI * 2 + rand() * 0.5;
+    orb.position.set(Math.cos(phase) * radius, baseY, Math.sin(phase) * radius);
+    group.add(orb);
+    fireflies.push({
+      mesh: orb,
+      radius,
+      baseY,
+      speed: (i % 2 === 0 ? 1 : -0.82) * (0.95 + rand() * 0.45),
+      phase,
+    });
+  }
+
+  return { group, smokePuffs: [], fireflies };
+}
+
 function buildIslandUnderside(palette: ThemePalette): THREE.Group {
   const group = new THREE.Group();
 
@@ -1162,6 +1504,9 @@ interface SlotData {
   hitMesh: THREE.Mesh;
   contentGroup: THREE.Group;
   smokePuffs: SmokePuff[];
+  rotors: THREE.Object3D[];
+  fireflies: FireflyOrb[];
+  beatPulse: number;
   // Spring-damped placement drop animation
   animY: number;
   animVelY: number;
@@ -1169,6 +1514,40 @@ interface SlotData {
   animVelScale: number;
   animDelay: number;
 }
+
+const SUNNY_BEAT_PRESET: ReadonlyArray<readonly [number, number, TileType]> = [
+  // 14 joyful tiles: cottages, forests, streams, terraces, 2 windmills, 2 firefly shrines
+  [0, 0, 'cottage'],
+  [1, 0, 'stream'],
+  [0, 1, 'stream'],
+  [-1, 1, 'terrace'],
+  [-1, 0, 'forest'],
+  [0, -1, 'forest'],
+  [1, -1, 'terrace'],
+  [2, -1, 'windmill'],
+  [-2, 1, 'windmill'],
+  [2, 0, 'cottage'],
+  [-2, 0, 'firefly'],
+  [1, 1, 'firefly'],
+  [0, -2, 'cottage'],
+  [-1, 2, 'forest'],
+];
+
+const LOFI_BEAT_PRESET: ReadonlyArray<readonly [number, number, TileType]> = [
+  // 12 chill rainy-night lo-fi tiles: heavy on firefly chords, windmills & streams
+  [0, 0, 'firefly'],
+  [1, 0, 'stream'],
+  [0, 1, 'stream'],
+  [-1, 1, 'stream'],
+  [-1, 0, 'firefly'],
+  [0, -1, 'windmill'],
+  [1, -1, 'firefly'],
+  [2, -1, 'windmill'],
+  [-2, 1, 'windmill'],
+  [1, 1, 'cottage'],
+  [-2, 2, 'firefly'],
+  [0, -2, 'forest'],
+];
 
 export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
   function HexIslandScene({ values, paused, muted, onCanvasThemeChange }, ref) {
@@ -1183,12 +1562,14 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       tileType: TileSelection;
       theme: ThemeId;
       musicBox: boolean;
+      bpm: number;
     }>({
       paused,
       muted,
       tileType: parseTileType(values.tileType),
       theme: parseTheme(values.theme),
       musicBox: Boolean(values.musicBox),
+      bpm: parseBpm(values.bpm),
     });
 
     const apiRef = useRef<{
@@ -1210,8 +1591,9 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       stateRef.current.tileType = parseTileType(values.tileType);
       stateRef.current.theme = parseTheme(values.theme);
       stateRef.current.musicBox = Boolean(values.musicBox);
+      stateRef.current.bpm = parseBpm(values.bpm);
       apiRef.current?.syncParams();
-    }, [values.tileType, values.theme, values.musicBox]);
+    }, [values.tileType, values.theme, values.musicBox, values.bpm]);
 
     useEffect(() => {
       stateRef.current.paused = paused;
@@ -1379,6 +1761,9 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             hitMesh,
             contentGroup,
             smokePuffs: [],
+            rotors: [],
+            fireflies: [],
+            beatPulse: 0,
             animY: 0,
             animVelY: 0,
             animScale: 1,
@@ -1486,7 +1871,6 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       // === Music Box Golden Radial Light Sweep Needle ===
       const SWEEP_RADIUS = 6.25;
       const SWEEP_Y = TILE_TOP_Y + 0.62;
-      const SWEEP_SPEED = (Math.PI * 2) / 9.0; // ~9s per full revolution
       const sweepGroup = new THREE.Group();
       sweepGroup.position.y = SWEEP_Y;
       sweepGroup.visible = stateRef.current.musicBox;
@@ -1611,9 +1995,18 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         p.active = true;
         p.age = 0;
         p.mesh.visible = true;
-        p.mesh.position.set(slot.x, TILE_TOP_Y + 0.09, slot.z);
-        p.mesh.scale.setScalar(0.85);
-        p.mat.opacity = 0.85;
+        p.mesh.position.set(slot.x, TILE_TOP_Y + 0.1, slot.z);
+        p.mesh.scale.setScalar(0.82);
+        if (slot.type === 'windmill') {
+          p.mat.color.set('#ffb87a');
+        } else if (slot.type === 'firefly') {
+          p.mat.color.set('#fff0a8');
+        } else if (slot.type === 'stream') {
+          p.mat.color.set('#8ce8ff');
+        } else {
+          p.mat.color.set('#ffe08a');
+        }
+        p.mat.opacity = 0.92;
       };
 
       // === Wandering Orange Cat perched cleanly on the center tile ===
@@ -1805,6 +2198,14 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           cx = 0.0;
           cy = TILE_TOP_Y + 0.015;
           cz = 0.42;
+        } else if (centerSlot.type === 'windmill') {
+          cx = -0.3;
+          cy = TILE_TOP_Y + 0.05;
+          cz = 0.44;
+        } else if (centerSlot.type === 'firefly') {
+          cx = -0.22;
+          cy = TILE_TOP_Y + 0.05;
+          cz = 0.46;
         }
         miniCat.group.position.set(cx, cy + centerSlot.animY, cz);
       };
@@ -1813,9 +2214,14 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
       const rebuildTile = (slot: SlotData, withSpring = false, delay = 0) => {
         disposeGroupContents(slot.contentGroup);
         slot.smokePuffs = [];
+        slot.rotors = [];
+        slot.fireflies = [];
+        slot.beatPulse = 0;
 
         if (!slot.type) {
           slot.socketCap.visible = true;
+          slot.contentGroup.position.y = 0;
+          slot.contentGroup.scale.setScalar(1);
           return;
         }
         slot.socketCap.visible = false;
@@ -1827,6 +2233,10 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           built = buildForestTile(palette, slot.seed);
         } else if (slot.type === 'terrace') {
           built = buildTerraceTile(palette, slot.seed);
+        } else if (slot.type === 'windmill') {
+          built = buildWindmillTile(palette, slot.seed);
+        } else if (slot.type === 'firefly') {
+          built = buildFireflyTile(palette, slot.seed);
         } else if (slot.type === 'stream') {
           const streamDirs: boolean[] = [];
           let hasCottage = false;
@@ -1847,6 +2257,8 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
 
         slot.contentGroup.add(built.group);
         slot.smokePuffs = built.smokePuffs;
+        slot.rotors = built.rotors ?? [];
+        slot.fireflies = built.fireflies ?? [];
 
         if (withSpring) {
           slot.animDelay = delay;
@@ -1966,6 +2378,44 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         seedStarterVillage();
       }
 
+      const loadPreset = (
+        preset: ReadonlyArray<readonly [number, number, TileType]>
+      ) => {
+        for (const slot of slots.values()) {
+          slot.type = null;
+        }
+        for (const [q, r, t] of preset) {
+          const slot = slots.get(axialKey(q, r));
+          if (slot) slot.type = t;
+        }
+        const populated: SlotData[] = [];
+        for (const slot of slots.values()) {
+          if (slot.type) populated.push(slot);
+          else rebuildTile(slot, false);
+        }
+        populated.sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
+        populated.forEach((slot, idx) => {
+          rebuildTile(slot, true, idx * 0.042);
+        });
+        updateCatPerch();
+        reanchorIslanders();
+        sound.playWarmChord(0);
+        saveState();
+      };
+
+      const clearAllTiles = () => {
+        for (const slot of slots.values()) {
+          slot.type = null;
+          rebuildTile(slot, false);
+        }
+        autoIndex = 0;
+        updateCatPerch();
+        reanchorIslanders();
+        sound.playWoodPop(0);
+        saveState();
+        if (stateRef.current.paused) renderFrame();
+      };
+
       // === Fill Random Action ===
       const fillRandomEmpty = () => {
         const empties: SlotData[] = [];
@@ -1977,7 +2427,14 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
         // Sort radially outward for lovely ripple-cascade drop
         empties.sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
 
-        const types: TileType[] = ['forest', 'terrace', 'cottage', 'stream'];
+        const types: TileType[] = [
+          'forest',
+          'terrace',
+          'cottage',
+          'stream',
+          'windmill',
+          'firefly',
+        ];
         for (const slot of empties) {
           // Slightly favor matching a neighbor for cohesive cozy biomes
           const nbTypes: TileType[] = [];
@@ -1986,13 +2443,15 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             if (nb?.type) nbTypes.push(nb.type);
           }
           let pick: TileType;
-          if (nbTypes.length > 0 && Math.random() < 0.56) {
+          if (nbTypes.length > 0 && Math.random() < 0.48) {
             pick = nbTypes[Math.floor(Math.random() * nbTypes.length)];
           } else {
             const r = Math.random();
-            if (r < 0.34) pick = 'forest';
-            else if (r < 0.62) pick = 'terrace';
-            else if (r < 0.82) pick = 'cottage';
+            if (r < 0.25) pick = 'forest';
+            else if (r < 0.47) pick = 'terrace';
+            else if (r < 0.65) pick = 'cottage';
+            else if (r < 0.78) pick = 'stream';
+            else if (r < 0.9) pick = 'windmill';
             else pick = types[Math.floor(Math.random() * types.length)];
           }
           slot.type = pick;
@@ -2213,22 +2672,26 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           haloMat.opacity = sweepOpacity * 0.16;
 
           const prevAngle = sweepAngle;
-          sweepAngle = normalizeAngle2Pi(sweepAngle + SWEEP_SPEED * dt);
+          const omega = (stateRef.current.bpm / 60) * ((Math.PI * 2) / 8);
+          const barDuration = (8 * 60) / stateRef.current.bpm;
+          sweepAngle = normalizeAngle2Pi(sweepAngle + omega * dt);
           // Match world XZ angle atan2(z, x) for local +X needle rotated around Y
           sweepGroup.rotation.y = -sweepAngle;
 
           if (stateRef.current.musicBox) {
             let notesPlayedThisTick = 0;
+            const cooldown = Math.max(0.85, barDuration * 0.4);
             for (const slot of slots.values()) {
               if (!slot.type) continue;
               if (
                 angleCrossedForward(prevAngle, sweepAngle, slot.angle) &&
-                elapsed - slot.lastNoteTime > 1.8
+                elapsed - slot.lastNoteTime > cooldown
               ) {
                 slot.lastNoteTime = elapsed;
-                // Gentle joyful tile bounce + golden ring pulse
-                slot.animVelY = Math.max(slot.animVelY, 1.85);
-                slot.animVelScale = Math.max(slot.animVelScale, 1.2);
+                // Lively beat pulse bounce + golden ring halo pulse
+                slot.beatPulse = 1.0;
+                slot.animVelY = Math.max(slot.animVelY, 2.2);
+                slot.animVelScale = Math.max(slot.animVelScale, 1.35);
                 spawnTilePulse(slot);
                 // Any islander standing on this hex waves/dances gently to the melody!
                 for (const isl of islanders) {
@@ -2237,7 +2700,13 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
                   }
                 }
                 if (notesPlayedThisTick < 3) {
-                  sound.playMusicBoxNote(slot.type, slot.ring);
+                  if (slot.type === 'windmill') {
+                    sound.playLoFiDrum(hexRingIndex(slot.q, slot.r) % 2 === 0 ? 'kick' : 'rim');
+                  } else if (slot.type === 'firefly') {
+                    sound.playWarmChord(slot.ring + Math.abs(slot.q));
+                  } else {
+                    sound.playMusicBoxNote(slot.type, slot.ring);
+                  }
                   notesPlayedThisTick++;
                 }
               }
@@ -2286,8 +2755,14 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           }
         }
 
-        // Spring-damped tile drop animations + cottage smoke puffs
+        // Spring-damped tile drop animations + beat pulse + windmill rotors + fireflies + cottage smoke
         for (const slot of slots.values()) {
+          const hadPulse = slot.beatPulse > 0;
+          if (hadPulse) {
+            slot.beatPulse = Math.max(0, slot.beatPulse - dt / 0.35);
+          }
+          const pulseEase = slot.beatPulse * slot.beatPulse;
+
           if (slot.animDelay > 0) {
             slot.animDelay -= dt;
             if (slot.animDelay <= 0) {
@@ -2299,7 +2774,8 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             Math.abs(slot.animY) > 0.002 ||
             Math.abs(slot.animVelY) > 0.002 ||
             Math.abs(slot.animScale - 1) > 0.002 ||
-            Math.abs(slot.animVelScale) > 0.002
+            Math.abs(slot.animVelScale) > 0.002 ||
+            hadPulse
           ) {
             const k = 195;
             const c = 15.5;
@@ -2313,9 +2789,34 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
             slot.animVelScale += aS * dt;
             slot.animScale += slot.animVelScale * dt;
 
-            slot.contentGroup.position.y = slot.animY;
-            const sxz = Math.max(0.01, slot.animScale);
-            slot.contentGroup.scale.set(sxz, Math.max(0.01, sxz), sxz);
+            slot.contentGroup.position.y = slot.animY + pulseEase * 0.085;
+            const baseScale = Math.max(0.01, slot.animScale);
+            const sxz = baseScale * (1 + pulseEase * 0.045);
+            const sy = baseScale * (1 + pulseEase * 0.14);
+            slot.contentGroup.scale.set(sxz, sy, sxz);
+          }
+
+          // Smoothly spin windmill rotors (slightly brisker on beat pulse)
+          if (slot.rotors.length > 0) {
+            const rotorSpeed = 1.6 + pulseEase * 3.8;
+            for (const rotor of slot.rotors) {
+              rotor.rotation.z -= dt * rotorSpeed;
+            }
+          }
+
+          // Gently orbit glowing firefly orbs around stone lantern shrine
+          if (slot.fireflies.length > 0) {
+            for (const orb of slot.fireflies) {
+              const a = elapsed * orb.speed + orb.phase;
+              const r = orb.radius + pulseEase * 0.1;
+              orb.mesh.position.set(
+                Math.cos(a) * r,
+                orb.baseY + Math.sin(elapsed * 2.4 + orb.phase) * 0.075 + pulseEase * 0.09,
+                Math.sin(a) * r
+              );
+              const orbScale = 0.85 + Math.sin(elapsed * 5.2 + orb.phase) * 0.22 + pulseEase * 0.48;
+              orb.mesh.scale.setScalar(orbScale);
+            }
           }
 
           // Gentle rising chimney smoke puffs
@@ -2469,6 +2970,14 @@ export const HexIslandScene = forwardRef<SceneHandle, SceneProps>(
           if (key === 'fillRandom') {
             fillRandomEmpty();
             startLoop();
+          } else if (key === 'loadSunnyBeat') {
+            loadPreset(SUNNY_BEAT_PRESET);
+            startLoop();
+          } else if (key === 'loadLofiBeat') {
+            loadPreset(LOFI_BEAT_PRESET);
+            startLoop();
+          } else if (key === 'clearIsland') {
+            clearAllTiles();
           }
         },
         exportState,

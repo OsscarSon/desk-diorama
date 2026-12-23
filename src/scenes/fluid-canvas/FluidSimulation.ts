@@ -361,6 +361,16 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+function clampRange(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+// Lightweight CPU shadow velocity grid dimensions (32x18 = 576 cells, <0.05ms/frame)
+const CPU_GRID_W = 32;
+const CPU_GRID_H = 18;
+const CPU_VEL_MAX = 1200;
+const CPU_SAMPLE_SCALE = 0.0022;
+
 function getResolution(
   gl: WebGLRenderingContext | WebGL2RenderingContext,
   resolution: number
@@ -605,6 +615,13 @@ export class FluidSimulation {
   private globalColorPhase = Math.random();
   private lastDyeWidth = 0;
   private lastDyeHeight = 0;
+
+  // CPU shadow velocity grid stored in WebGL UV space (row 0 = bottom / y=0, row H-1 = top / y=1).
+  // `sampleVelocity(screenX01, screenY01)` handles the Y-flip so callers work in screen space (0=top..1=bottom).
+  private readonly cpuVelX = new Float32Array(CPU_GRID_W * CPU_GRID_H);
+  private readonly cpuVelY = new Float32Array(CPU_GRID_W * CPU_GRID_H);
+  private readonly cpuTmpX = new Float32Array(CPU_GRID_W * CPU_GRID_H);
+  private readonly cpuTmpY = new Float32Array(CPU_GRID_W * CPU_GRID_H);
 
   constructor(canvas: HTMLCanvasElement, initialConfig: FluidConfig) {
     this.canvas = canvas;
@@ -1069,9 +1086,155 @@ export class FluidSimulation {
     this.globalColorPhase = (this.globalColorPhase + 0.17) % 1;
   }
 
+  private clearCpuVelocity(): void {
+    this.cpuVelX.fill(0);
+    this.cpuVelY.fill(0);
+    this.cpuTmpX.fill(0);
+    this.cpuTmpY.fill(0);
+  }
+
+  private injectCpuVelocity(
+    uvX: number,
+    uvY: number,
+    dx: number,
+    dy: number
+  ): void {
+    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
+    const scaleX = aspect > 1 ? aspect : 1;
+    const scaleY = aspect < 1 ? 1 / aspect : 1;
+    const sigma = 0.068 + this.config.splatRadius * 0.085;
+    const invTwoSigmaSq = 1 / (2 * sigma * sigma);
+    const gain = 0.18;
+
+    const cx = uvX * (CPU_GRID_W - 1);
+    const cy = uvY * (CPU_GRID_H - 1);
+    const rx = Math.min(5, Math.ceil((sigma * 2.5 * (CPU_GRID_W - 1)) / scaleX));
+    const ry = Math.min(4, Math.ceil((sigma * 2.5 * (CPU_GRID_H - 1)) / scaleY));
+    const iMin = Math.max(0, Math.floor(cx) - rx);
+    const iMax = Math.min(CPU_GRID_W - 1, Math.ceil(cx) + rx);
+    const jMin = Math.max(0, Math.floor(cy) - ry);
+    const jMax = Math.min(CPU_GRID_H - 1, Math.ceil(cy) + ry);
+
+    for (let j = jMin; j <= jMax; j++) {
+      const dv = (j / (CPU_GRID_H - 1) - uvY) * scaleY;
+      const rowOffset = j * CPU_GRID_W;
+      for (let i = iMin; i <= iMax; i++) {
+        const du = (i / (CPU_GRID_W - 1) - uvX) * scaleX;
+        const w = Math.exp(-(du * du + dv * dv) * invTwoSigmaSq);
+        if (w < 0.01) continue;
+        const idx = rowOffset + i;
+        this.cpuVelX[idx] = clampRange(
+          this.cpuVelX[idx] + dx * w * gain,
+          -CPU_VEL_MAX,
+          CPU_VEL_MAX
+        );
+        this.cpuVelY[idx] = clampRange(
+          this.cpuVelY[idx] + dy * w * gain,
+          -CPU_VEL_MAX,
+          CPU_VEL_MAX
+        );
+      }
+    }
+  }
+
+  private stepCpuVelocity(dt: number): void {
+    const damp = Math.exp(-dt * 1.45);
+    const diff = Math.min(0.45, dt * 4.2);
+    const keep = 1 - diff;
+    const vx = this.cpuVelX;
+    const vy = this.cpuVelY;
+    const tx = this.cpuTmpX;
+    const ty = this.cpuTmpY;
+
+    for (let j = 0; j < CPU_GRID_H; j++) {
+      const row = j * CPU_GRID_W;
+      const rowB = (j > 0 ? j - 1 : 0) * CPU_GRID_W;
+      const rowT = (j < CPU_GRID_H - 1 ? j + 1 : CPU_GRID_H - 1) * CPU_GRID_W;
+      for (let i = 0; i < CPU_GRID_W; i++) {
+        const iL = i > 0 ? i - 1 : 0;
+        const iR = i < CPU_GRID_W - 1 ? i + 1 : CPU_GRID_W - 1;
+        const idx = row + i;
+        const avgX = 0.25 * (vx[row + iL] + vx[row + iR] + vx[rowB + i] + vx[rowT + i]);
+        const avgY = 0.25 * (vy[row + iL] + vy[row + iR] + vy[rowB + i] + vy[rowT + i]);
+        tx[idx] = (vx[idx] * keep + avgX * diff) * damp;
+        ty[idx] = (vy[idx] * keep + avgY * diff) * damp;
+      }
+    }
+
+    vx.set(tx);
+    vy.set(ty);
+  }
+
+  /**
+   * Bilinearly sample the CPU shadow fluid velocity in **screen space**:
+   * `screenX01`: 0 = left edge, 1 = right edge.
+   * `screenY01`: 0 = top edge, 1 = bottom edge.
+   * Returns `{ vx, vy }` where positive `vx` moves right and positive `vy` moves DOWN on screen.
+   */
+  public sampleVelocity(screenX01: number, screenY01: number): { vx: number; vy: number } {
+    const u = clamp01(screenX01) * (CPU_GRID_W - 1);
+    const v = clamp01(1 - screenY01) * (CPU_GRID_H - 1);
+
+    const i0 = Math.floor(u);
+    const j0 = Math.floor(v);
+    const i1 = Math.min(CPU_GRID_W - 1, i0 + 1);
+    const j1 = Math.min(CPU_GRID_H - 1, j0 + 1);
+    const fx = u - i0;
+    const fy = v - j0;
+
+    const r0 = j0 * CPU_GRID_W;
+    const r1 = j1 * CPU_GRID_W;
+
+    const x00 = this.cpuVelX[r0 + i0];
+    const x10 = this.cpuVelX[r0 + i1];
+    const x01 = this.cpuVelX[r1 + i0];
+    const x11 = this.cpuVelX[r1 + i1];
+
+    const y00 = this.cpuVelY[r0 + i0];
+    const y10 = this.cpuVelY[r0 + i1];
+    const y01 = this.cpuVelY[r1 + i0];
+    const y11 = this.cpuVelY[r1 + i1];
+
+    const gx = (x00 + (x10 - x00) * fx) * (1 - fy) + (x01 + (x11 - x01) * fx) * fy;
+    const gy = (y00 + (y10 - y00) * fx) * (1 - fy) + (y01 + (y11 - y01) * fx) * fy;
+
+    return {
+      vx: gx * CPU_SAMPLE_SCALE,
+      vy: -gy * CPU_SAMPLE_SCALE,
+    };
+  }
+
+  /**
+   * Trigger a celebratory radial burst of 6 colorful ink splats at normalized **screen space** coords.
+   * `screenX01`: 0 = left, 1 = right; `screenY01`: 0 = top, 1 = bottom.
+   */
+  public triggerBurstAt(screenX01: number, screenY01: number): void {
+    if (this.disposed) return;
+    const uvX = clamp01(screenX01);
+    const uvY = clamp01(1 - screenY01);
+    const count = 6;
+    const baseAngle = Math.random() * Math.PI * 2;
+    for (let i = 0; i < count; i++) {
+      const angle = baseAngle + (i / count) * Math.PI * 2;
+      const offset = 0.016;
+      const px = clamp01(uvX + Math.cos(angle) * offset);
+      const py = clamp01(uvY + Math.sin(angle) * offset);
+      const speed = 440 + Math.random() * 240;
+      const dx = Math.cos(angle) * speed;
+      const dy = Math.sin(angle) * speed;
+      const color = samplePaletteColor(
+        this.palette,
+        this.globalColorPhase + i / count
+      );
+      this.splatAt(px, py, dx, dy, color, 1.3);
+    }
+    this.globalColorPhase = (this.globalColorPhase + 0.23) % 1;
+  }
+
   public reset(): void {
     if (this.disposed) return;
     this.pointers.clear();
+    this.clearCpuVelocity();
     this.clearAllBuffers();
     this.seedOpeningSwirl();
     this.render();
@@ -1163,6 +1326,8 @@ export class FluidSimulation {
     color: RGB,
     intensityScale = 1
   ): void {
+    this.injectCpuVelocity(x, y, dx, dy);
+
     const { gl } = this;
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
     const radius = this.correctRadius(this.config.splatRadius / 100);
@@ -1211,6 +1376,7 @@ export class FluidSimulation {
     const dt = Math.min(Math.max(rawDt, 0.001), 0.033);
     this.resize(false);
     this.applyInputs();
+    this.stepCpuVelocity(dt);
     this.simulate(dt);
     this.render();
   }

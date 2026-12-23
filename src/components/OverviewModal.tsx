@@ -143,6 +143,21 @@ export function OverviewModal({
                               <span className="truncate text-[13px] font-medium">
                                 {scene.name}
                               </span>
+                              {scene.badge && (
+                                <span
+                                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium leading-none ${
+                                    isActive
+                                      ? isLight
+                                        ? 'bg-amber-300/25 text-amber-100'
+                                        : 'bg-amber-300/20 text-amber-200'
+                                      : isLight
+                                        ? 'bg-amber-500/15 text-amber-800'
+                                        : 'bg-amber-400/15 text-amber-200'
+                                  }`}
+                                >
+                                  {scene.badge}
+                                </span>
+                              )}
                             </div>
                             <span
                               className={`mt-0.5 block font-mono text-[10px] ${
